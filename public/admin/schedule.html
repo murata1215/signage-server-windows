@@ -1,0 +1,892 @@
+<!DOCTYPE html>
+<html lang="ja">
+<head>
+  <meta charset="UTF-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1.0">
+  <title>スケジュール編集 - サイネージ管理</title>
+  <link rel="stylesheet" href="css/admin.css">
+</head>
+<body>
+  <div class="header">
+    <h1>サイネージ管理</h1>
+    <div class="header-right">
+      <span class="user-info"></span>
+      <button class="logout-btn" onclick="logout()">ログアウト</button>
+    </div>
+  </div>
+
+  <div class="nav">
+    <a href="index.html">ダッシュボード</a>
+    <a href="users.html" class="nav-admin-only">ユーザー管理</a>
+    <a href="offices.html" class="nav-admin-only">拠点管理</a>
+    <a href="clients.html">端末管理</a>
+    <a href="contents.html">コンテンツ管理</a>
+    <a href="schedule.html" class="active">スケジュール</a>
+  </div>
+
+  <div class="main">
+    <h2 class="page-title">スケジュール編集</h2>
+
+    <!-- ============================================================
+         スケジュール種別の切替タブ
+         全社共通スケジュールと端末個別スケジュールを切り替える
+         ============================================================ -->
+    <div class="card mb-4">
+      <div style="display: flex; gap: 16px; align-items: center;">
+        <label>
+          <input type="radio" name="schedule-type" value="global" checked onchange="onScheduleTypeChange()">
+          全社共通スケジュール
+        </label>
+        <label>
+          <input type="radio" name="schedule-type" value="client" onchange="onScheduleTypeChange()">
+          端末個別スケジュール
+        </label>
+        <!-- 端末選択（個別スケジュール時のみ表示） -->
+        <select id="client-select" class="hidden" onchange="loadSchedule()" style="min-width: 200px;">
+          <option value="">端末を選択</option>
+        </select>
+      </div>
+    </div>
+
+    <!-- ============================================================
+         スケジュール編集フォーム
+         ============================================================ -->
+    <div class="card" id="schedule-editor">
+      <div class="card-title">
+        <span id="schedule-title">全社共通スケジュール</span>
+        <span id="schedule-version" style="font-size: 12px; color: #6b7280; margin-left: 8px;"></span>
+      </div>
+
+      <!-- 再生時間帯設定 + デフォルト表示秒数 -->
+      <div style="display: flex; gap: 16px; align-items: center; margin-bottom: 20px; flex-wrap: wrap;">
+        <div class="form-group" style="margin-bottom: 0;">
+          <label for="play-start">再生開始時刻</label>
+          <input type="time" id="play-start" value="07:00">
+        </div>
+        <span style="margin-top: 20px;">〜</span>
+        <div class="form-group" style="margin-bottom: 0;">
+          <label for="play-end">再生終了時刻</label>
+          <input type="time" id="play-end" value="20:00">
+        </div>
+        <div class="form-group" style="margin-bottom: 0;">
+          <label for="default-duration">デフォルト秒数</label>
+          <div style="display: flex; align-items: center; gap: 4px;">
+            <input type="number" id="default-duration" value="30" min="1" max="600" style="width: 80px; text-align: center;">
+            <span>秒</span>
+          </div>
+        </div>
+        <div class="form-group" style="margin-bottom: 0; margin-top: 20px;">
+          <label>
+            <input type="checkbox" id="schedule-active" checked> 有効
+          </label>
+        </div>
+      </div>
+
+      <!-- ============================================================
+           2カラムレイアウト: 左=再生リスト、右=コンテンツ追加パネル
+           ============================================================ -->
+      <div class="schedule-layout">
+        <!-- 左カラム: 再生リスト（既存のグリッド） -->
+        <div class="schedule-main">
+          <div class="card-title">コンテンツ一覧（左上から順に再生）</div>
+          <div id="schedule-contents">
+            <p class="text-center" style="color: #6b7280; padding: 20px;">コンテンツがありません</p>
+          </div>
+
+          <!-- ボタン群: 通常モードと選択モードで表示を切り替える -->
+          <div id="normal-toolbar" style="display: flex; gap: 8px; margin-top: 16px;">
+            <button class="btn btn-secondary" onclick="toggleSelectionMode()">選択</button>
+            <button class="btn btn-primary" onclick="saveSchedule()">保存</button>
+          </div>
+          <div id="selection-toolbar" class="hidden" style="display: flex; gap: 8px; margin-top: 16px; align-items: center;">
+            <span id="selection-count" style="font-size: 13px; font-weight: 500; color: #2563eb; min-width: 80px;">0件選択中</span>
+            <button class="btn btn-secondary btn-sm" onclick="selectAll()">全選択</button>
+            <button class="btn btn-danger btn-sm" onclick="deleteSelected()">選択削除</button>
+            <button class="btn btn-secondary btn-sm" onclick="cancelSelection()">キャンセル</button>
+          </div>
+        </div>
+
+        <!-- 右カラム: コンテンツ追加パネル（クリックで即追加） -->
+        <div class="content-panel" id="content-panel">
+          <div class="card-title" style="font-size: 14px;">追加できるコンテンツ</div>
+          <div id="content-panel-list">
+            <!-- JS で動的に描画される -->
+          </div>
+        </div>
+      </div>
+    </div>
+  </div>
+
+  <!-- コンテンツ追加モーダル -->
+  <div class="modal-overlay" id="add-content-modal">
+    <div class="modal">
+      <h3 class="modal-title">コンテンツを追加</h3>
+      <div class="form-group">
+        <label for="add-content-select">コンテンツ</label>
+        <select id="add-content-select">
+          <option value="">選択してください</option>
+        </select>
+      </div>
+      <div class="form-group">
+        <label for="add-duration">表示時間（秒）（0 = デフォルト）</label>
+        <input type="number" id="add-duration" value="0" min="0" max="600">
+      </div>
+      <div class="form-actions">
+        <button class="btn btn-primary" onclick="addContent()">追加</button>
+        <button class="btn btn-secondary" onclick="closeAddModal()">キャンセル</button>
+      </div>
+    </div>
+  </div>
+
+  <!-- コンテンツ詳細モーダル（カードクリック時に表示） -->
+  <div class="modal-overlay" id="detail-modal">
+    <div class="modal">
+      <h3 class="modal-title" id="detail-name">コンテンツ詳細</h3>
+      <input type="hidden" id="detail-index">
+      <div class="detail-info">
+        <div class="detail-row">
+          <span class="detail-label">種別</span>
+          <span class="detail-value" id="detail-type"></span>
+        </div>
+      </div>
+      <div class="form-group">
+        <label for="detail-duration">表示秒数（0 = デフォルト）</label>
+        <input type="number" id="detail-duration" min="0" max="600">
+      </div>
+
+      <!-- 表示期間設定: 特定の日付範囲のみコンテンツを表示する -->
+      <div class="form-group">
+        <label>表示期間</label>
+        <p style="font-size: 12px; color: #6b7280; margin: 0 0 8px 0;">
+          未設定の場合は常時表示されます
+        </p>
+        <div style="display: flex; gap: 6px; align-items: center;">
+          <input type="date" id="detail-valid-from" style="padding: 4px 8px; flex: 1;">
+          <span>〜</span>
+          <input type="date" id="detail-valid-to" style="padding: 4px 8px; flex: 1;">
+          <button class="btn btn-secondary btn-sm" onclick="clearValidPeriod()" style="padding: 2px 8px; font-size: 12px;" title="期間をクリア">✕</button>
+        </div>
+      </div>
+
+      <!-- 時間帯別表示秒数ルール -->
+      <div class="form-group">
+        <label>時間帯別ルール</label>
+        <p style="font-size: 12px; color: #6b7280; margin: 0 0 8px 0;">
+          特定の時間帯だけ表示秒数を変更できます
+        </p>
+        <div id="time-rules-container"></div>
+        <button class="btn btn-secondary btn-sm" onclick="addTimeRule()" style="margin-top: 4px;">+ ルール追加</button>
+      </div>
+
+      <div class="form-actions" style="justify-content: space-between;">
+        <button class="btn btn-danger btn-sm" onclick="removeFromModal()">削除</button>
+        <div style="display: flex; gap: 8px;">
+          <button class="btn btn-primary" onclick="updateDurationFromModal()">更新</button>
+          <button class="btn btn-secondary" onclick="closeDetailModal()">閉じる</button>
+        </div>
+      </div>
+    </div>
+  </div>
+
+  <script src="js/api.js"></script>
+  <script src="js/auth.js"></script>
+  <script>
+    /** 現在編集中のスケジュールコンテンツ配列 */
+    let scheduleContents = [];
+    /** 登録済みコンテンツ一覧 */
+    let allContents = [];
+    /** 端末一覧 */
+    let clients = [];
+    /** ドラッグ中のアイテムのインデックス（null = ドラッグしていない） */
+    let dragIndex = null;
+
+    // ============================================================
+    // 選択モード: 複数コンテンツを選択して一括削除するための状態管理
+    // ============================================================
+
+    /** 選択モードが有効かどうか（true = 選択モード ON） */
+    let selectionMode = false;
+    /** 選択中のカードインデックスを保持する Set */
+    let selectedIndices = new Set();
+
+    (async () => {
+      await checkAuth();
+      setActiveNav();
+      await Promise.all([loadAllContents(), loadClients()]);
+      await loadSchedule();
+    })();
+
+    /** 登録済みコンテンツ一覧を取得 */
+    async function loadAllContents() {
+      try {
+        const data = await api.get('/api/contents');
+        allContents = data.contents;
+      } catch (err) {
+        console.error('コンテンツ一覧取得エラー:', err);
+      }
+    }
+
+    /** 端末一覧を取得してセレクトボックスに反映 */
+    async function loadClients() {
+      try {
+        const data = await api.get('/api/clients');
+        clients = data.clients;
+        const select = document.getElementById('client-select');
+        select.innerHTML = '<option value="">端末を選択</option>' +
+          clients.map(c => `<option value="${c.id}">${escapeHtml(c.name)}</option>`).join('');
+      } catch (err) {
+        console.error('端末一覧取得エラー:', err);
+      }
+    }
+
+    /** スケジュール種別切替時の処理 */
+    function onScheduleTypeChange() {
+      const type = document.querySelector('input[name="schedule-type"]:checked').value;
+      const clientSelect = document.getElementById('client-select');
+
+      if (type === 'global') {
+        clientSelect.classList.add('hidden');
+        document.getElementById('schedule-title').textContent = '全社共通スケジュール';
+
+        // admin/hq 以外はグローバルスケジュール編集不可
+        if (currentUser && currentUser.role === 'branch') {
+          showAlert('全社スケジュールの編集権限がありません', 'error');
+          return;
+        }
+        loadSchedule();
+      } else {
+        clientSelect.classList.remove('hidden');
+        document.getElementById('schedule-title').textContent = '端末個別スケジュール';
+        // 端末が選択されたら loadSchedule が呼ばれる
+        scheduleContents = [];
+        renderScheduleContents();
+      }
+    }
+
+    /** スケジュールを API から取得して表示 */
+    async function loadSchedule() {
+      // コンテンツの使用状況（usage_count）を最新に更新
+      await loadAllContents();
+      const type = document.querySelector('input[name="schedule-type"]:checked').value;
+
+      try {
+        let data;
+        if (type === 'global') {
+          data = await api.get('/api/schedules/global');
+        } else {
+          const clientId = document.getElementById('client-select').value;
+          if (!clientId) return;
+          data = await api.get(`/api/schedules/client/${clientId}`);
+        }
+
+        if (data.schedule) {
+          document.getElementById('play-start').value = data.schedule.play_start_time;
+          document.getElementById('play-end').value = data.schedule.play_end_time;
+          // デフォルト表示秒数を反映
+          document.getElementById('default-duration').value = data.schedule.default_duration || 30;
+          document.getElementById('schedule-active').checked = !!data.schedule.is_active;
+          document.getElementById('schedule-version').textContent = `(version: ${data.schedule.version})`;
+
+          // コンテンツ一覧を設定（時間帯別ルール・表示期間も含む）
+          scheduleContents = (data.schedule.contents || []).map(c => ({
+            content_id: c.content_id,
+            name: c.name,
+            type: c.type,
+            display_order: c.display_order,
+            duration_seconds: c.duration_seconds,
+            valid_from: c.valid_from || null,
+            valid_to: c.valid_to || null,
+            time_rules: c.time_rules || []
+          }));
+        } else {
+          // スケジュールが存在しない場合はデフォルト値
+          document.getElementById('play-start').value = '07:00';
+          document.getElementById('play-end').value = '20:00';
+          document.getElementById('default-duration').value = '30';
+          document.getElementById('schedule-active').checked = true;
+          document.getElementById('schedule-version').textContent = '';
+          scheduleContents = [];
+        }
+
+        renderScheduleContents();
+      } catch (err) {
+        console.error('スケジュール取得エラー:', err);
+        showAlert(err.message, 'error');
+      }
+    }
+
+    /**
+     * スケジュールコンテンツをカード型グリッドで描画する。
+     * 左上から右へ順に番号が振られ、再生順序を視覚的に示す。
+     * 各カードはドラッグ＆ドロップで並べ替え可能。
+     * カードクリックで詳細モーダルを開く。
+     */
+    function renderScheduleContents() {
+      const container = document.getElementById('schedule-contents');
+
+      if (scheduleContents.length === 0) {
+        container.innerHTML = '<p class="text-center" style="color: #6b7280; padding: 20px;">コンテンツがありません</p>';
+        // パネルも再描画（追加済みマークの更新のため）
+        renderContentPanel();
+        return;
+      }
+
+      // グリッドコンテナで折り返し表示
+      // 選択モード時: draggable=false、クリックで選択トグル、選択中カードに .selected クラス
+      // 通常モード時: draggable=true、クリックで詳細モーダル
+      container.innerHTML = '<div class="schedule-grid">' +
+        scheduleContents.map((item, index) => {
+          const isSelected = selectedIndices.has(index);
+          const cardClasses = ['schedule-card'];
+          if (selectionMode) cardClasses.push('selection-mode');
+          if (isSelected) cardClasses.push('selected');
+
+          return `
+          <div class="${cardClasses.join(' ')}"
+               draggable="${selectionMode ? 'false' : 'true'}"
+               data-index="${index}"
+               onclick="onCardClick(${index})"
+               ondragstart="onDragStart(event, ${index})"
+               ondragover="onDragOver(event, ${index})"
+               ondragleave="onDragLeave(event)"
+               ondrop="onDrop(event, ${index})"
+               ondragend="onDragEnd()">
+            ${selectionMode ? `<span class="card-checkbox">${isSelected ? '✓' : ''}</span>` : ''}
+            <span class="card-order">${index + 1}</span>
+            <span class="card-name">${escapeHtml(item.name)}</span>
+            ${(item.valid_from || item.valid_to) ? `<span class="card-period" title="表示期間">${formatPeriod(item.valid_from, item.valid_to)}</span>` : ''}
+            <span class="card-duration">${item.duration_seconds > 0 ? item.duration_seconds + '秒' : 'デフォルト'}${item.time_rules && item.time_rules.length > 0 ? ' <span class="time-rule-badge" title="時間帯別ルールあり">' + item.time_rules.length + '</span>' : ''}</span>
+          </div>`;
+        }).join('') +
+        '</div>';
+
+      // 右パネルのコンテンツリストも同時に再描画（追加済みマークの更新のため）
+      renderContentPanel();
+    }
+
+    /**
+     * カードクリック時にコンテンツ詳細モーダルを表示する。
+     * 種別・秒数の確認と、秒数変更・削除操作が可能。
+     * @param {number} index - scheduleContents 配列のインデックス
+     */
+    function showContentDetail(index) {
+      // ドラッグ中のクリックイベントは無視する
+      if (dragIndex !== null) return;
+      const item = scheduleContents[index];
+      if (!item) return;
+
+      document.getElementById('detail-index').value = index;
+      document.getElementById('detail-name').textContent = item.name;
+      document.getElementById('detail-type').innerHTML =
+        `<span class="badge badge-${item.type}">${item.type.toUpperCase()}</span>`;
+      document.getElementById('detail-duration').value = item.duration_seconds;
+      // 表示期間を反映（未設定の場合は空文字）
+      document.getElementById('detail-valid-from').value = item.valid_from || '';
+      document.getElementById('detail-valid-to').value = item.valid_to || '';
+      // 時間帯別ルールの描画
+      renderTimeRules(index);
+      document.getElementById('detail-modal').classList.add('active');
+    }
+
+    /** 詳細モーダルを閉じる */
+    function closeDetailModal() {
+      document.getElementById('detail-modal').classList.remove('active');
+    }
+
+    /**
+     * 詳細モーダルから表示秒数と時間帯別ルールを更新する。
+     * 更新後にカード上の秒数表示も反映される。
+     */
+    function updateDurationFromModal() {
+      const index = parseInt(document.getElementById('detail-index').value);
+      // 0 = デフォルト秒数を使用、0 より大きい値はそのまま採用
+      const duration = parseInt(document.getElementById('detail-duration').value) || 0;
+      scheduleContents[index].duration_seconds = duration;
+
+      // 表示期間をモーダルの入力値から保存（空文字 → null として扱う）
+      scheduleContents[index].valid_from = document.getElementById('detail-valid-from').value || null;
+      scheduleContents[index].valid_to = document.getElementById('detail-valid-to').value || null;
+
+      // 時間帯別ルールをモーダルの入力値から収集して保存
+      scheduleContents[index].time_rules = collectTimeRulesFromModal();
+      renderScheduleContents();
+      closeDetailModal();
+      showAlert('設定を更新しました', 'success');
+    }
+
+    /**
+     * 詳細モーダルからコンテンツを削除する。
+     * 確認ダイアログ表示後、配列から除去して再描画する。
+     */
+    function removeFromModal() {
+      const index = parseInt(document.getElementById('detail-index').value);
+      const item = scheduleContents[index];
+      if (!confirm(`「${item.name}」をスケジュールから削除しますか？`)) return;
+      scheduleContents.splice(index, 1);
+      renderScheduleContents();
+      closeDetailModal();
+    }
+
+    // ============================================================
+    // 選択モード: 複数コンテンツの選択＆一括削除
+    // 選択モード ON 時はドラッグ無効、カードクリックで選択トグル。
+    // 選択モード OFF 時は従来通りドラッグ＆ドロップ + クリックで詳細。
+    // ============================================================
+
+    /**
+     * 選択モードの ON/OFF を切り替える。
+     * ON にすると選択用 UI が表示され、ドラッグが無効になる。
+     * OFF にすると選択状態がクリアされ、通常モードに戻る。
+     */
+    function toggleSelectionMode() {
+      selectionMode = !selectionMode;
+      selectedIndices.clear();
+      renderScheduleContents();
+      updateSelectionToolbar();
+    }
+
+    /**
+     * 選択モードを解除して通常モードに戻す。
+     * 「キャンセル」ボタンから呼ばれる。
+     */
+    function cancelSelection() {
+      selectionMode = false;
+      selectedIndices.clear();
+      renderScheduleContents();
+      updateSelectionToolbar();
+    }
+
+    /**
+     * カードクリック時のハンドラ。
+     * 選択モード時: 選択/解除をトグル
+     * 通常モード時: 詳細モーダルを表示
+     * @param {number} index - scheduleContents 配列のインデックス
+     */
+    function onCardClick(index) {
+      if (selectionMode) {
+        // 選択モード: クリックで選択状態をトグル
+        if (selectedIndices.has(index)) {
+          selectedIndices.delete(index);
+        } else {
+          selectedIndices.add(index);
+        }
+        renderScheduleContents();
+        updateSelectionToolbar();
+      } else {
+        // 通常モード: 詳細モーダルを開く
+        showContentDetail(index);
+      }
+    }
+
+    /**
+     * 全コンテンツを一括選択する。
+     * 全件選択済みの場合は全解除に切り替える（トグル動作）。
+     */
+    function selectAll() {
+      if (selectedIndices.size === scheduleContents.length) {
+        // 全件選択中 → 全解除
+        selectedIndices.clear();
+      } else {
+        // 全件選択
+        for (let i = 0; i < scheduleContents.length; i++) {
+          selectedIndices.add(i);
+        }
+      }
+      renderScheduleContents();
+      updateSelectionToolbar();
+    }
+
+    /**
+     * 選択中のコンテンツをスケジュールから一括削除する。
+     * 確認ダイアログ表示後、降順に splice して配列のインデックスずれを防ぐ。
+     */
+    function deleteSelected() {
+      if (selectedIndices.size === 0) {
+        showAlert('コンテンツが選択されていません', 'error');
+        return;
+      }
+
+      const count = selectedIndices.size;
+      if (!confirm(`${count}件のコンテンツをスケジュールから削除しますか？`)) return;
+
+      // 降順ソートしてから削除（インデックスのずれを防止）
+      const indices = Array.from(selectedIndices).sort((a, b) => b - a);
+      for (const index of indices) {
+        scheduleContents.splice(index, 1);
+      }
+
+      // 選択状態をクリアして通常モードに戻る
+      selectedIndices.clear();
+      selectionMode = false;
+      renderScheduleContents();
+      updateSelectionToolbar();
+      showAlert(`${count}件のコンテンツを削除しました`, 'success');
+    }
+
+    /**
+     * 選択ツールバーの表示状態を更新する。
+     * 選択モード ON/OFF に応じてボタン群の表示を切り替える。
+     */
+    function updateSelectionToolbar() {
+      const normalBtns = document.getElementById('normal-toolbar');
+      const selectionBtns = document.getElementById('selection-toolbar');
+      const countLabel = document.getElementById('selection-count');
+
+      if (selectionMode) {
+        normalBtns.classList.add('hidden');
+        selectionBtns.classList.remove('hidden');
+        countLabel.textContent = `${selectedIndices.size}件選択中`;
+      } else {
+        normalBtns.classList.remove('hidden');
+        selectionBtns.classList.add('hidden');
+      }
+    }
+
+    // ============================================================
+    // ドラッグ＆ドロップによる並べ替え
+    // HTML5 Drag and Drop API を使用。
+    // dragIndex にドラッグ開始時のインデックスを保持し、
+    // ドロップ先のインデックスとの間で配列を並べ替える。
+    // ============================================================
+
+    /**
+     * ドラッグ開始時のハンドラ
+     * @param {DragEvent} e - ドラッグイベント
+     * @param {number} index - ドラッグ対象のインデックス
+     */
+    function onDragStart(e, index) {
+      dragIndex = index;
+      e.currentTarget.classList.add('dragging');
+      e.dataTransfer.effectAllowed = 'move';
+    }
+
+    /**
+     * ドラッグ中にアイテム上を通過したときのハンドラ
+     * preventDefault() でドロップを許可し、ハイライトを表示する。
+     * @param {DragEvent} e - ドラッグイベント
+     * @param {number} index - 通過中のアイテムのインデックス
+     */
+    function onDragOver(e, index) {
+      e.preventDefault();
+      e.dataTransfer.dropEffect = 'move';
+      // 自分自身の上ではハイライトしない
+      if (dragIndex === index) return;
+      // 他のアイテムの drag-over を除去してから、現在のアイテムに付与
+      document.querySelectorAll('.schedule-card.drag-over').forEach(el => el.classList.remove('drag-over'));
+      e.currentTarget.classList.add('drag-over');
+    }
+
+    /**
+     * ドラッグがアイテムから離れたときのハンドラ
+     * @param {DragEvent} e - ドラッグイベント
+     */
+    function onDragLeave(e) {
+      e.currentTarget.classList.remove('drag-over');
+    }
+
+    /**
+     * ドロップ時のハンドラ
+     * ドラッグ元のアイテムをドロップ先の位置に移動する。
+     * @param {DragEvent} e - ドロップイベント
+     * @param {number} dropIndex - ドロップ先のインデックス
+     */
+    function onDrop(e, dropIndex) {
+      e.preventDefault();
+      if (dragIndex === null || dragIndex === dropIndex) return;
+      // 配列からドラッグ元を取り出し、ドロップ先に挿入
+      const [moved] = scheduleContents.splice(dragIndex, 1);
+      scheduleContents.splice(dropIndex, 0, moved);
+      dragIndex = null;
+      renderScheduleContents();
+    }
+
+    /**
+     * ドラッグ終了時のハンドラ（ドロップされなかった場合も呼ばれる）
+     * すべてのドラッグ関連クラスをクリーンアップする。
+     */
+    function onDragEnd() {
+      dragIndex = null;
+      document.querySelectorAll('.schedule-card.dragging').forEach(el => el.classList.remove('dragging'));
+      document.querySelectorAll('.schedule-card.drag-over').forEach(el => el.classList.remove('drag-over'));
+    }
+
+    // ============================================================
+    // コンテンツ追加パネル（右カラム）
+    // 全コンテンツをリスト表示し、クリックで即座にスケジュールに追加する。
+    // ✅[追加済] / 🟡[他で使用中] マーク付き。
+    // ============================================================
+
+    /**
+     * 右パネルのコンテンツリストを描画する。
+     * 現在のスケジュールに含まれているかどうかでマークを切り替える。
+     * renderScheduleContents() と同時に呼ばれ、常に最新状態を表示する。
+     */
+    function renderContentPanel() {
+      const container = document.getElementById('content-panel-list');
+      if (!container) return;
+
+      // 現在のスケジュールに含まれている content_id の Set を作成
+      const currentContentIds = new Set(scheduleContents.map(sc => sc.content_id));
+
+      container.innerHTML = allContents.map(c => {
+        const isAdded = currentContentIds.has(c.id);
+        // マーク判定: 追加済み → ✅、他で使用中 → 🟡、未使用 → なし
+        let mark = '';
+        if (isAdded) {
+          mark = '<span class="panel-mark">\u2705</span>';
+        } else if (c.usage_count > 0) {
+          mark = '<span class="panel-mark">\uD83D\uDFE1</span>';
+        }
+
+        return `<div class="content-panel-item${isAdded ? ' added' : ''}"
+                     onclick="${isAdded ? '' : `addContentFromPanel(${c.id})`}"
+                     title="${isAdded ? '追加済み' : 'クリックで追加'}">
+          ${mark}<span>${escapeHtml(c.name)}</span>
+        </div>`;
+      }).join('');
+    }
+
+    /**
+     * パネルからコンテンツをクリックしてスケジュールに追加する。
+     * duration_seconds はデフォルト（0）で追加される。
+     * 詳細は追加後にカードクリック → 詳細モーダルで変更可能。
+     * @param {number} contentId - 追加するコンテンツの ID
+     */
+    function addContentFromPanel(contentId) {
+      const content = allContents.find(c => c.id === contentId);
+      if (!content) return;
+
+      // スケジュールに追加（デフォルト秒数 = 0）
+      scheduleContents.push({
+        content_id: content.id,
+        name: content.name,
+        type: content.type,
+        display_order: scheduleContents.length + 1,
+        duration_seconds: 0,
+        valid_from: null,
+        valid_to: null,
+        time_rules: []
+      });
+
+      // 再生リストとパネルの両方を再描画
+      renderScheduleContents();
+    }
+
+    /**
+     * コンテンツ追加モーダルを表示する（フォールバック用）。
+     * 右パネルがあるため通常は使わないが、念のため残しておく。
+     */
+    async function showAddContentModal() {
+      await loadAllContents();
+      const currentContentIds = new Set(scheduleContents.map(sc => sc.content_id));
+
+      const select = document.getElementById('add-content-select');
+      select.innerHTML = '<option value="">選択してください</option>' +
+        allContents.map(c => {
+          let prefix = '';
+          if (currentContentIds.has(c.id)) {
+            prefix = '\u2705[追加済] ';
+          } else if (c.usage_count > 0) {
+            prefix = '\uD83D\uDFE1[他で使用中] ';
+          }
+          return `<option value="${c.id}">${prefix}${escapeHtml(c.name)}（${c.type.toUpperCase()}）</option>`;
+        }).join('');
+      document.getElementById('add-duration').value = '0';
+      document.getElementById('add-content-modal').classList.add('active');
+    }
+
+    function closeAddModal() {
+      document.getElementById('add-content-modal').classList.remove('active');
+    }
+
+    /** コンテンツをスケジュールに追加（モーダル経由） */
+    function addContent() {
+      const select = document.getElementById('add-content-select');
+      const contentId = parseInt(select.value);
+      if (!contentId) {
+        showAlert('コンテンツを選択してください', 'error');
+        return;
+      }
+
+      const content = allContents.find(c => c.id === contentId);
+      if (!content) return;
+
+      const duration = parseInt(document.getElementById('add-duration').value) || 0;
+
+      scheduleContents.push({
+        content_id: content.id,
+        name: content.name,
+        type: content.type,
+        display_order: scheduleContents.length + 1,
+        duration_seconds: duration,
+        valid_from: null,
+        valid_to: null,
+        time_rules: []
+      });
+
+      renderScheduleContents();
+      closeAddModal();
+    }
+
+    // ============================================================
+    // 時間帯別表示秒数ルール
+    // 詳細モーダル内で時間帯ごとの秒数ルールを追加・削除できる。
+    // 例: 17:30〜18:30 は 3600秒（1時間表示しっぱなし）
+    // ============================================================
+
+    /**
+     * 詳細モーダル内に時間帯別ルールの入力フォームを描画する。
+     * @param {number} index - scheduleContents 配列のインデックス
+     */
+    function renderTimeRules(index) {
+      const item = scheduleContents[index];
+      const container = document.getElementById('time-rules-container');
+      const rules = item.time_rules || [];
+
+      if (rules.length === 0) {
+        container.innerHTML = '<p style="font-size: 12px; color: #9ca3af; margin: 0;">ルールなし</p>';
+        return;
+      }
+
+      // 各ルールを行として表示（開始時刻 〜 終了時刻 = 秒数 [削除]）
+      container.innerHTML = rules.map((rule, ruleIndex) => `
+        <div class="time-rule-row" style="display: flex; gap: 6px; align-items: center; margin-bottom: 6px;">
+          <input type="time" class="time-rule-start" value="${rule.time_start}" style="width: 100px; padding: 4px;">
+          <span>〜</span>
+          <input type="time" class="time-rule-end" value="${rule.time_end}" style="width: 100px; padding: 4px;">
+          <span>=</span>
+          <input type="number" class="time-rule-duration" value="${rule.duration_seconds}" min="1" max="86400" style="width: 80px; padding: 4px; text-align: center;">
+          <span>秒</span>
+          <button class="btn btn-danger btn-sm" onclick="removeTimeRule(${ruleIndex})" style="padding: 2px 8px; font-size: 12px;">x</button>
+        </div>
+      `).join('');
+    }
+
+    /**
+     * 時間帯別ルールを追加する。
+     * デフォルト値: 開始=09:00, 終了=10:00, 秒数=60
+     */
+    function addTimeRule() {
+      const index = parseInt(document.getElementById('detail-index').value);
+      if (!scheduleContents[index].time_rules) {
+        scheduleContents[index].time_rules = [];
+      }
+
+      // 現在のモーダル入力値を一旦保存してからルールを追加
+      scheduleContents[index].time_rules = collectTimeRulesFromModal();
+      scheduleContents[index].time_rules.push({
+        time_start: '09:00',
+        time_end: '10:00',
+        duration_seconds: 60
+      });
+      renderTimeRules(index);
+    }
+
+    /**
+     * 指定されたインデックスの時間帯別ルールを削除する。
+     * @param {number} ruleIndex - 削除するルールのインデックス
+     */
+    function removeTimeRule(ruleIndex) {
+      const index = parseInt(document.getElementById('detail-index').value);
+      // 現在のモーダル入力値を反映してから削除
+      scheduleContents[index].time_rules = collectTimeRulesFromModal();
+      scheduleContents[index].time_rules.splice(ruleIndex, 1);
+      renderTimeRules(index);
+    }
+
+    /**
+     * 詳細モーダル内の時間帯別ルール入力フォームから値を収集する。
+     * DOM の input 要素から現在の入力値を読み取って配列で返す。
+     * @returns {Array} time_rules 配列 [{ time_start, time_end, duration_seconds }]
+     */
+    function collectTimeRulesFromModal() {
+      const rows = document.querySelectorAll('#time-rules-container .time-rule-row');
+      const rules = [];
+      rows.forEach(row => {
+        const start = row.querySelector('.time-rule-start').value;
+        const end = row.querySelector('.time-rule-end').value;
+        const duration = parseInt(row.querySelector('.time-rule-duration').value) || 60;
+        // 開始・終了が入力されているルールのみ有効
+        if (start && end) {
+          rules.push({ time_start: start, time_end: end, duration_seconds: duration });
+        }
+      });
+      return rules;
+    }
+
+    /**
+     * 表示期間を「M/D〜M/D」形式の短い文字列にフォーマットする。
+     * カード上のバッジ表示に使用する。
+     * @param {string|null} from - 開始日（YYYY-MM-DD 形式）
+     * @param {string|null} to - 終了日（YYYY-MM-DD 形式）
+     * @returns {string} フォーマット済みの期間文字列
+     */
+    function formatPeriod(from, to) {
+      /**
+       * "YYYY-MM-DD" → "M/D" に変換するヘルパー
+       * @param {string} dateStr - YYYY-MM-DD 形式の日付文字列
+       * @returns {string} M/D 形式
+       */
+      const toShort = (dateStr) => {
+        const [, m, d] = dateStr.split('-');
+        return `${parseInt(m)}/${parseInt(d)}`;
+      };
+
+      if (from && to) return `${toShort(from)}〜${toShort(to)}`;
+      if (from) return `${toShort(from)}〜`;
+      if (to) return `〜${toShort(to)}`;
+      return '';
+    }
+
+    /**
+     * 詳細モーダルの表示期間入力をクリアする。
+     * 「✕」ボタンから呼ばれる。
+     */
+    function clearValidPeriod() {
+      document.getElementById('detail-valid-from').value = '';
+      document.getElementById('detail-valid-to').value = '';
+    }
+
+    /** スケジュールを保存 */
+    async function saveSchedule() {
+      const type = document.querySelector('input[name="schedule-type"]:checked').value;
+
+      // コンテンツの display_order を再割り当て（時間帯別ルール・表示期間も含む）
+      const contents = scheduleContents.map((item, index) => ({
+        content_id: item.content_id,
+        display_order: index + 1,
+        duration_seconds: item.duration_seconds,
+        valid_from: item.valid_from || null,
+        valid_to: item.valid_to || null,
+        time_rules: item.time_rules || []
+      }));
+
+      const body = {
+        play_start_time: document.getElementById('play-start').value,
+        play_end_time: document.getElementById('play-end').value,
+        // デフォルト表示秒数を保存
+        default_duration: parseInt(document.getElementById('default-duration').value) || 30,
+        is_active: document.getElementById('schedule-active').checked,
+        contents
+      };
+
+      try {
+        if (type === 'global') {
+          await api.put('/api/schedules/global', body);
+        } else {
+          const clientId = document.getElementById('client-select').value;
+          if (!clientId) {
+            showAlert('端末を選択してください', 'error');
+            return;
+          }
+          await api.put(`/api/schedules/client/${clientId}`, body);
+        }
+        showAlert('スケジュールを保存しました', 'success');
+        await loadSchedule();
+      } catch (err) {
+        showAlert(err.message, 'error');
+      }
+    }
+  </script>
+</body>
+</html>

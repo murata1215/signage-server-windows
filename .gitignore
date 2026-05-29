@@ -1,0 +1,10 @@
+node_modules/
+db/database.sqlite
+db/database.sqlite-shm
+db/database.sqlite-wal
+uploads/
+.devrelay/
+.devrelay-output/
+.devrelay-files/
+doc/signage-server/
+doc/signage-server-new/

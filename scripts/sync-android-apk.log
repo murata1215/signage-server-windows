@@ -1,0 +1,17 @@
+[2026-05-27 10:38:48] GitHub version: code=25, name=1.25
+[2026-05-27 10:38:48] Local version: code=24
+[2026-05-27 10:38:48] Update detected: 24 -> 25 (1.25)
+[2026-05-27 10:38:48] Downloading APK...
+[2026-05-27 10:38:48] APK downloaded: 14.5MB
+[2026-05-27 10:38:48] version.json updated
+[2026-05-27 10:38:48] Sync complete: v1.25 (code=25)
+[2026-05-27 11:13:28] GitHub version: code=26, name=1.26
+[2026-05-27 11:13:28] Local version: code=25
+[2026-05-27 11:13:28] Update detected: 25 -> 26 (1.26)
+[2026-05-27 11:13:28] Downloading APK...
+[2026-05-27 11:13:28] APK downloaded: 14.5MB
+[2026-05-27 11:13:28] version.json updated
+[2026-05-27 11:13:28] Sync complete: v1.26 (code=26)
+[2026-05-27 11:27:58] GitHub version: code=26, name=1.26
+[2026-05-27 11:27:58] Local version: code=26
+[2026-05-27 11:27:58] No changes (version_code=26). Skipping.

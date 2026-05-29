@@ -1,0 +1,656 @@
+/* ============================================================
+   signage-server 管理画面 共通スタイルシート
+   ============================================================
+   バニラ CSS で構築。ビルドツール不要。
+   シンプルで見やすい業務用UIを目指す。
+   ============================================================ */
+
+/* ============================================================
+   リセット & ベース
+   ============================================================ */
+*, *::before, *::after {
+  box-sizing: border-box;
+  margin: 0;
+  padding: 0;
+}
+
+body {
+  font-family: -apple-system, BlinkMacSystemFont, 'Segoe UI', 'Hiragino Sans', 'Meiryo', sans-serif;
+  font-size: 14px;
+  line-height: 1.6;
+  color: #333;
+  background-color: #f5f5f5;
+}
+
+a {
+  color: #2563eb;
+  text-decoration: none;
+}
+
+a:hover {
+  text-decoration: underline;
+}
+
+/* ============================================================
+   ヘッダー
+   ============================================================ */
+.header {
+  background-color: #1e40af;
+  color: white;
+  padding: 12px 24px;
+  display: flex;
+  justify-content: space-between;
+  align-items: center;
+  box-shadow: 0 2px 4px rgba(0, 0, 0, 0.1);
+}
+
+.header h1 {
+  font-size: 18px;
+  font-weight: 600;
+}
+
+.header-right {
+  display: flex;
+  align-items: center;
+  gap: 16px;
+  font-size: 13px;
+}
+
+.header-right .user-info {
+  opacity: 0.9;
+}
+
+.header-right .logout-btn {
+  background: rgba(255, 255, 255, 0.2);
+  border: 1px solid rgba(255, 255, 255, 0.4);
+  color: white;
+  padding: 4px 12px;
+  border-radius: 4px;
+  cursor: pointer;
+  font-size: 13px;
+}
+
+.header-right .logout-btn:hover {
+  background: rgba(255, 255, 255, 0.3);
+}
+
+/* ============================================================
+   ナビゲーション
+   ============================================================ */
+.nav {
+  background-color: white;
+  border-bottom: 1px solid #e5e7eb;
+  padding: 0 24px;
+  display: flex;
+  gap: 0;
+}
+
+.nav a {
+  padding: 12px 16px;
+  color: #6b7280;
+  font-size: 13px;
+  font-weight: 500;
+  border-bottom: 2px solid transparent;
+  transition: all 0.2s;
+}
+
+.nav a:hover {
+  color: #1e40af;
+  text-decoration: none;
+  background-color: #f8fafc;
+}
+
+.nav a.active {
+  color: #1e40af;
+  border-bottom-color: #1e40af;
+}
+
+/* ============================================================
+   メインコンテンツ
+   ============================================================ */
+.main {
+  max-width: 1200px;
+  margin: 0 auto;
+  padding: 24px;
+}
+
+.page-title {
+  font-size: 22px;
+  font-weight: 600;
+  margin-bottom: 20px;
+  color: #111827;
+}
+
+/* ============================================================
+   カード
+   ============================================================ */
+.card {
+  background: white;
+  border-radius: 8px;
+  box-shadow: 0 1px 3px rgba(0, 0, 0, 0.1);
+  padding: 20px;
+  margin-bottom: 20px;
+}
+
+.card-title {
+  font-size: 16px;
+  font-weight: 600;
+  margin-bottom: 16px;
+  color: #374151;
+}
+
+/* ============================================================
+   テーブル
+   ============================================================ */
+.table-wrapper {
+  overflow-x: auto;
+}
+
+table {
+  width: 100%;
+  border-collapse: collapse;
+}
+
+thead th {
+  background-color: #f9fafb;
+  padding: 10px 12px;
+  text-align: left;
+  font-size: 12px;
+  font-weight: 600;
+  color: #6b7280;
+  text-transform: uppercase;
+  letter-spacing: 0.05em;
+  border-bottom: 2px solid #e5e7eb;
+}
+
+tbody td {
+  padding: 10px 12px;
+  border-bottom: 1px solid #f3f4f6;
+  font-size: 14px;
+}
+
+tbody tr:hover {
+  background-color: #f9fafb;
+}
+
+/* ============================================================
+   ボタン
+   ============================================================ */
+.btn {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  padding: 8px 16px;
+  font-size: 13px;
+  font-weight: 500;
+  border: none;
+  border-radius: 6px;
+  cursor: pointer;
+  transition: all 0.2s;
+}
+
+.btn-primary {
+  background-color: #2563eb;
+  color: white;
+}
+
+.btn-primary:hover {
+  background-color: #1d4ed8;
+}
+
+.btn-secondary {
+  background-color: #f3f4f6;
+  color: #374151;
+  border: 1px solid #d1d5db;
+}
+
+.btn-secondary:hover {
+  background-color: #e5e7eb;
+}
+
+.btn-danger {
+  background-color: #ef4444;
+  color: white;
+}
+
+.btn-danger:hover {
+  background-color: #dc2626;
+}
+
+.btn-sm {
+  padding: 4px 10px;
+  font-size: 12px;
+}
+
+/* ============================================================
+   フォーム
+   ============================================================ */
+.form-group {
+  margin-bottom: 16px;
+}
+
+.form-group label {
+  display: block;
+  font-size: 13px;
+  font-weight: 500;
+  color: #374151;
+  margin-bottom: 4px;
+}
+
+.form-group input[type="text"],
+.form-group input[type="password"],
+.form-group input[type="number"],
+.form-group input[type="url"],
+.form-group input[type="time"],
+.form-group select,
+.form-group textarea {
+  width: 100%;
+  padding: 8px 12px;
+  border: 1px solid #d1d5db;
+  border-radius: 6px;
+  font-size: 14px;
+  font-family: inherit;
+  transition: border-color 0.2s;
+}
+
+.form-group input:focus,
+.form-group select:focus,
+.form-group textarea:focus {
+  outline: none;
+  border-color: #2563eb;
+  box-shadow: 0 0 0 3px rgba(37, 99, 235, 0.1);
+}
+
+.form-group input[type="file"] {
+  font-size: 13px;
+}
+
+.form-actions {
+  display: flex;
+  gap: 8px;
+  margin-top: 20px;
+}
+
+/* ============================================================
+   モーダル
+   ============================================================ */
+.modal-overlay {
+  display: none;
+  position: fixed;
+  top: 0;
+  left: 0;
+  width: 100%;
+  height: 100%;
+  background: rgba(0, 0, 0, 0.5);
+  z-index: 1000;
+  justify-content: center;
+  align-items: center;
+}
+
+.modal-overlay.active {
+  display: flex;
+}
+
+.modal {
+  background: white;
+  border-radius: 12px;
+  padding: 24px;
+  width: 90%;
+  max-width: 500px;
+  max-height: 80vh;
+  overflow-y: auto;
+  box-shadow: 0 20px 60px rgba(0, 0, 0, 0.3);
+}
+
+.modal-title {
+  font-size: 18px;
+  font-weight: 600;
+  margin-bottom: 20px;
+  color: #111827;
+}
+
+/* ============================================================
+   アラート・通知
+   ============================================================ */
+.alert {
+  padding: 12px 16px;
+  border-radius: 6px;
+  margin-bottom: 16px;
+  font-size: 14px;
+}
+
+.alert-success {
+  background-color: #d1fae5;
+  color: #065f46;
+  border: 1px solid #6ee7b7;
+}
+
+.alert-error {
+  background-color: #fee2e2;
+  color: #991b1b;
+  border: 1px solid #fca5a5;
+}
+
+.alert-info {
+  background-color: #dbeafe;
+  color: #1e40af;
+  border: 1px solid #93c5fd;
+}
+
+/* ============================================================
+   ステータスバッジ
+   ============================================================ */
+.badge {
+  display: inline-block;
+  padding: 2px 8px;
+  border-radius: 9999px;
+  font-size: 12px;
+  font-weight: 500;
+}
+
+.badge-online {
+  background-color: #d1fae5;
+  color: #065f46;
+}
+
+.badge-offline {
+  background-color: #f3f4f6;
+  color: #6b7280;
+}
+
+.badge-active {
+  background-color: #dbeafe;
+  color: #1e40af;
+}
+
+.badge-inactive {
+  background-color: #fee2e2;
+  color: #991b1b;
+}
+
+.badge-admin {
+  background-color: #fef3c7;
+  color: #92400e;
+}
+
+.badge-hq {
+  background-color: #e0e7ff;
+  color: #3730a3;
+}
+
+.badge-branch {
+  background-color: #d1fae5;
+  color: #065f46;
+}
+
+.badge-pdf {
+  background-color: #fee2e2;
+  color: #991b1b;
+}
+
+.badge-web {
+  background-color: #dbeafe;
+  color: #1e40af;
+}
+
+.badge-pdf_folder {
+  background-color: #fef3c7;
+  color: #92400e;
+}
+
+/* ============================================================
+   ツールバー
+   ============================================================ */
+.toolbar {
+  display: flex;
+  justify-content: space-between;
+  align-items: center;
+  margin-bottom: 16px;
+}
+
+/* ============================================================
+   ログイン画面
+   ============================================================ */
+.login-container {
+  display: flex;
+  justify-content: center;
+  align-items: center;
+  min-height: 100vh;
+  background: linear-gradient(135deg, #1e40af 0%, #3b82f6 100%);
+}
+
+.login-card {
+  background: white;
+  border-radius: 12px;
+  padding: 40px;
+  width: 100%;
+  max-width: 400px;
+  box-shadow: 0 20px 60px rgba(0, 0, 0, 0.3);
+}
+
+.login-card h1 {
+  text-align: center;
+  font-size: 24px;
+  color: #1e40af;
+  margin-bottom: 8px;
+}
+
+.login-card .subtitle {
+  text-align: center;
+  color: #6b7280;
+  font-size: 14px;
+  margin-bottom: 32px;
+}
+
+/* ============================================================
+   スケジュール編集画面 固有スタイル
+   カード型グリッドレイアウト: 左上から右へ順に再生
+   ============================================================ */
+
+/* コンテンツカードのグリッドコンテナ */
+.schedule-grid {
+  display: grid;
+  grid-template-columns: repeat(auto-fill, minmax(140px, 1fr));
+  gap: 8px;
+}
+
+/* 個別カード: 番号 + 名前 + 秒数を表示 */
+.schedule-card {
+  position: relative;
+  background: #f9fafb;
+  border: 1px solid #e5e7eb;
+  border-radius: 8px;
+  padding: 10px 12px;
+  min-height: 80px;
+  display: flex;
+  flex-direction: column;
+  justify-content: space-between;
+  cursor: grab;
+  user-select: none;
+  transition: opacity 0.2s, border-color 0.2s, box-shadow 0.2s;
+}
+
+/* カードホバー時: クリック可能であることを示す */
+.schedule-card:hover {
+  border-color: #93c5fd;
+  box-shadow: 0 2px 8px rgba(37, 99, 235, 0.12);
+}
+
+/* カード左上の再生順番号 */
+.schedule-card .card-order {
+  font-size: 12px;
+  font-weight: 700;
+  color: #9ca3af;
+  line-height: 1;
+}
+
+/* カード中央のコンテンツ名 */
+.schedule-card .card-name {
+  font-size: 13px;
+  font-weight: 500;
+  color: #374151;
+  line-height: 1.3;
+  word-break: break-all;
+  flex: 1;
+  display: flex;
+  align-items: center;
+  margin: 4px 0;
+}
+
+/* カード右下の秒数表示（参考用） */
+.schedule-card .card-duration {
+  font-size: 11px;
+  color: #9ca3af;
+  text-align: right;
+  line-height: 1;
+}
+
+/* 時間帯別ルールバッジ: カード右下に小さく表示 */
+.time-rule-badge {
+  display: inline-block;
+  background-color: #f59e0b;
+  color: white;
+  font-size: 10px;
+  font-weight: 600;
+  padding: 1px 5px;
+  border-radius: 8px;
+  margin-left: 4px;
+  line-height: 1.2;
+  vertical-align: middle;
+}
+
+/* ドラッグ＆ドロップ: ドラッグ中は半透明 */
+.schedule-card.dragging {
+  opacity: 0.3;
+}
+
+/* ドラッグ＆ドロップ: ドロップ先のハイライト（左に青線） */
+.schedule-card.drag-over {
+  border-left: 3px solid #2563eb;
+  padding-left: 9px;
+}
+
+/* 詳細モーダル内のコンテンツ情報表示 */
+.detail-info {
+  display: flex;
+  flex-direction: column;
+  gap: 12px;
+  margin-bottom: 16px;
+}
+
+.detail-info .detail-row {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+}
+
+.detail-info .detail-label {
+  font-size: 12px;
+  font-weight: 600;
+  color: #6b7280;
+  min-width: 80px;
+}
+
+.detail-info .detail-value {
+  font-size: 14px;
+  color: #374151;
+}
+
+/* ============================================================
+   コンテンツ管理画面 固有スタイル
+   カード型グリッドレイアウト: 4列固定
+   ============================================================ */
+
+/* コンテンツカードのグリッドコンテナ（4列固定） */
+.content-grid {
+  display: grid;
+  grid-template-columns: repeat(4, 1fr);
+  gap: 8px;
+}
+
+/* 個別カード: コンテンツ名のみ表示 */
+.content-card {
+  background: #f9fafb;
+  border: 1px solid #e5e7eb;
+  border-radius: 8px;
+  padding: 12px;
+  min-height: 60px;
+  display: flex;
+  align-items: center;
+  cursor: pointer;
+  user-select: none;
+  transition: border-color 0.2s, box-shadow 0.2s;
+}
+
+/* カードホバー時: クリック可能であることを示す */
+.content-card:hover {
+  border-color: #93c5fd;
+  box-shadow: 0 2px 8px rgba(37, 99, 235, 0.12);
+}
+
+/* カード内のコンテンツ名 */
+.content-card .card-name {
+  font-size: 13px;
+  font-weight: 500;
+  color: #374151;
+  line-height: 1.3;
+  word-break: break-all;
+}
+
+/* ============================================================
+   ローディング
+   ============================================================ */
+.loading {
+  text-align: center;
+  padding: 40px;
+  color: #6b7280;
+}
+
+/* ============================================================
+   ユーティリティ
+   ============================================================ */
+.text-center { text-align: center; }
+.text-right { text-align: right; }
+.mt-2 { margin-top: 8px; }
+.mt-4 { margin-top: 16px; }
+.mb-2 { margin-bottom: 8px; }
+.mb-4 { margin-bottom: 16px; }
+.hidden { display: none !important; }
+
+/* ============================================================
+   ダッシュボード: スクリーンショットサムネイル
+   ============================================================
+   端末稼働状況テーブルの「画面」列に表示する小さなサムネイル画像。
+   クリックするとモーダルで拡大表示する。
+   ============================================================ */
+
+/* サムネイル画像: 16:9 比率の小さなプレビュー */
+.screenshot-thumb {
+  width: 120px;
+  height: 68px;
+  object-fit: cover;
+  border-radius: 4px;
+  border: 1px solid #e5e7eb;
+  cursor: pointer;
+  transition: box-shadow 0.2s, transform 0.2s;
+}
+
+/* サムネイルホバー: クリック可能であることを強調 */
+.screenshot-thumb:hover {
+  box-shadow: 0 2px 8px rgba(0, 0, 0, 0.15);
+  transform: scale(1.05);
+}
+
+/* 画像なし時のプレースホルダー: グレーのボックスに「No Image」表示 */
+.screenshot-placeholder {
+  width: 120px;
+  height: 68px;
+  background-color: #f3f4f6;
+  border: 1px solid #e5e7eb;
+  border-radius: 4px;
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  font-size: 11px;
+  color: #9ca3af;
+}

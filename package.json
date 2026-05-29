@@ -1,0 +1,23 @@
+{
+  "name": "signage-server-windows",
+  "version": "0.1.0",
+  "description": "デジタルサイネージ管理サーバー（Windows版）",
+  "main": "server.js",
+  "scripts": {
+    "start": "node server.js",
+    "dev": "node --watch server.js",
+    "db:init": "node db/init.js",
+    "pm2:start": "pm2 start ecosystem.config.js",
+    "pm2:stop": "pm2 stop signage-server",
+    "pm2:restart": "pm2 restart signage-server",
+    "pm2:logs": "pm2 logs signage-server"
+  },
+  "dependencies": {
+    "bcrypt": "^5.x",
+    "better-sqlite3": "^11.x",
+    "express": "^4.x",
+    "express-session": "^1.x",
+    "multer": "^1.4.4-lts.1",
+    "node-cron": "^3.x"
+  }
+}

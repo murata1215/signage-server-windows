@@ -1,0 +1,157 @@
+<!DOCTYPE html>
+<html lang="ja">
+<head>
+  <meta charset="UTF-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1.0">
+  <title>ダッシュボード - サイネージ管理</title>
+  <link rel="stylesheet" href="css/admin.css">
+</head>
+<body>
+  <!-- ============================================================
+       ヘッダー: アプリ名・ユーザー情報・ログアウトボタン
+       ============================================================ -->
+  <div class="header">
+    <h1>サイネージ管理</h1>
+    <div class="header-right">
+      <span class="user-info"></span>
+      <button class="logout-btn" onclick="logout()">ログアウト</button>
+    </div>
+  </div>
+
+  <!-- ============================================================
+       ナビゲーション: ロール別に表示を制御
+       ============================================================ -->
+  <div class="nav">
+    <a href="index.html" class="active">ダッシュボード</a>
+    <a href="users.html" class="nav-admin-only">ユーザー管理</a>
+    <a href="offices.html" class="nav-admin-only">拠点管理</a>
+    <a href="clients.html">端末管理</a>
+    <a href="contents.html">コンテンツ管理</a>
+    <a href="schedule.html">スケジュール</a>
+  </div>
+
+  <!-- ============================================================
+       メインコンテンツ: 端末稼働状況一覧
+       ============================================================ -->
+  <div class="main">
+    <h2 class="page-title">ダッシュボード</h2>
+
+    <div class="card">
+      <div class="card-title">端末稼働状況</div>
+      <div class="table-wrapper">
+        <table>
+          <thead>
+            <tr>
+              <th>端末名</th>
+              <th>営業所</th>
+              <th>状態</th>
+              <th>最終通信</th>
+              <th>画面</th>
+            </tr>
+          </thead>
+          <tbody id="clients-table">
+            <tr><td colspan="5" class="loading">読み込み中...</td></tr>
+          </tbody>
+        </table>
+      </div>
+    </div>
+  </div>
+
+  <!-- スクリーンショット拡大表示モーダル -->
+  <div class="modal-overlay" id="screenshot-modal" onclick="closeScreenshotModal()">
+    <div class="modal" style="max-width: 900px; padding: 8px;" onclick="event.stopPropagation()">
+      <img id="screenshot-modal-img" src="" alt="スクリーンショット" style="width: 100%; border-radius: 4px;">
+      <div class="form-actions" style="margin-top: 8px; justify-content: flex-end;">
+        <button class="btn btn-secondary btn-sm" onclick="closeScreenshotModal()">閉じる</button>
+      </div>
+    </div>
+  </div>
+
+  <script src="js/api.js"></script>
+  <script src="js/auth.js"></script>
+  <script>
+    /**
+     * ダッシュボード初期化処理
+     * 認証チェック後、端末一覧と拠点一覧を取得して稼働状況テーブルを描画する。
+     */
+    (async () => {
+      await checkAuth();
+      setActiveNav();
+      await loadDashboard();
+
+      // 60秒ごとに自動更新（ハートビートの反映）
+      setInterval(loadDashboard, 60000);
+    })();
+
+    /**
+     * ダッシュボードデータを読み込んで表示する
+     * 端末一覧と拠点一覧を並行取得し、テーブルを描画する。
+     */
+    async function loadDashboard() {
+      try {
+        // 端末一覧と拠点一覧を並行取得
+        const [clientsData, officesData] = await Promise.all([
+          api.get('/api/clients'),
+          api.get('/api/offices').catch(() => ({ offices: [] }))
+        ]);
+
+        // 拠点ID → 拠点名のマッピングを作成
+        const officeMap = {};
+        officesData.offices.forEach(o => { officeMap[o.id] = o.name; });
+
+        const tbody = document.getElementById('clients-table');
+
+        if (clientsData.clients.length === 0) {
+          tbody.innerHTML = '<tr><td colspan="5" class="text-center">端末が登録されていません</td></tr>';
+          return;
+        }
+
+        // 各端末の稼働状況を表示
+        // スクリーンショット URL に BASE_PATH を付与
+        tbody.innerHTML = clientsData.clients.map(client => {
+          const isOnline = client.last_seen_at &&
+            (Date.now() - new Date(client.last_seen_at + 'Z').getTime()) < 5 * 60 * 1000;
+
+          const statusBadge = isOnline
+            ? '<span class="badge badge-online">稼働</span>'
+            : '<span class="badge badge-offline">停止</span>';
+
+          const officeName = officeMap[client.office_id] || '不明';
+
+          const cacheBuster = Date.now();
+          const screenshotHtml = client.screenshot_path
+            ? `<img src="${BASE_PATH}/api/screenshots/${client.id}?t=${cacheBuster}" class="screenshot-thumb" alt="画面" onclick="showScreenshotModal(${client.id})">`
+            : '<div class="screenshot-placeholder">No Image</div>';
+
+          return `
+            <tr>
+              <td>${escapeHtml(client.name)}</td>
+              <td>${escapeHtml(officeName)}</td>
+              <td>${statusBadge}</td>
+              <td>${timeAgo(client.last_seen_at)}</td>
+              <td>${screenshotHtml}</td>
+            </tr>
+          `;
+        }).join('');
+      } catch (err) {
+        console.error('ダッシュボード読み込みエラー:', err);
+      }
+    }
+
+    /**
+     * スクリーンショットをモーダルで拡大表示する
+     * @param {number} clientId - 端末ID
+     */
+    function showScreenshotModal(clientId) {
+      const img = document.getElementById('screenshot-modal-img');
+      img.src = `${BASE_PATH}/api/screenshots/${clientId}?t=${Date.now()}`;
+      document.getElementById('screenshot-modal').classList.add('active');
+    }
+
+    /** スクリーンショットモーダルを閉じる */
+    function closeScreenshotModal() {
+      document.getElementById('screenshot-modal').classList.remove('active');
+    }
+  </script>
+</body>
+</html>

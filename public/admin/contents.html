@@ -1,0 +1,434 @@
+<!DOCTYPE html>
+<html lang="ja">
+<head>
+  <meta charset="UTF-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1.0">
+  <title>コンテンツ管理 - サイネージ管理</title>
+  <link rel="stylesheet" href="css/admin.css">
+</head>
+<body>
+  <div class="header">
+    <h1>サイネージ管理</h1>
+    <div class="header-right">
+      <span class="user-info"></span>
+      <button class="logout-btn" onclick="logout()">ログアウト</button>
+    </div>
+  </div>
+
+  <div class="nav">
+    <a href="index.html">ダッシュボード</a>
+    <a href="users.html" class="nav-admin-only">ユーザー管理</a>
+    <a href="offices.html" class="nav-admin-only">拠点管理</a>
+    <a href="clients.html">端末管理</a>
+    <a href="contents.html" class="active">コンテンツ管理</a>
+    <a href="schedule.html">スケジュール</a>
+  </div>
+
+  <div class="main">
+    <h2 class="page-title">コンテンツ管理</h2>
+
+    <div class="toolbar">
+      <div></div>
+      <button class="btn btn-primary" onclick="showCreateModal()">+ 新規コンテンツ</button>
+    </div>
+
+    <!-- コンテンツ一覧（カード型グリッド表示） -->
+    <div id="contents-grid" class="content-grid">
+      <p class="loading" style="grid-column: 1 / -1;">読み込み中...</p>
+    </div>
+  </div>
+
+  <!-- コンテンツ詳細モーダル（カードクリック時に表示） -->
+  <div class="modal-overlay" id="content-detail-modal">
+    <div class="modal">
+      <h3 class="modal-title" id="cd-name">コンテンツ詳細</h3>
+      <div class="detail-info">
+        <div class="detail-row">
+          <span class="detail-label">種別</span>
+          <span class="detail-value" id="cd-type"></span>
+        </div>
+        <div class="detail-row">
+          <span class="detail-label">URL / ファイル</span>
+          <span class="detail-value" id="cd-url" style="word-break: break-all; font-size: 12px;"></span>
+        </div>
+        <div class="detail-row" id="cd-duration-row">
+          <span class="detail-label">ページ秒数</span>
+          <span class="detail-value" id="cd-duration"></span>
+        </div>
+        <div class="detail-row" id="cd-proxy-row">
+          <span class="detail-label">プロキシ</span>
+          <span class="detail-value" id="cd-proxy"></span>
+        </div>
+      </div>
+      <div class="form-actions" style="justify-content: space-between;">
+        <button class="btn btn-danger btn-sm" id="cd-delete-btn">削除</button>
+        <div style="display: flex; gap: 8px;">
+          <button class="btn btn-secondary" id="cd-edit-btn">編集</button>
+          <button class="btn btn-secondary" onclick="closeModal('content-detail-modal')">閉じる</button>
+        </div>
+      </div>
+    </div>
+  </div>
+
+  <!-- 新規作成モーダル -->
+  <div class="modal-overlay" id="create-modal">
+    <div class="modal">
+      <h3 class="modal-title">新規コンテンツ</h3>
+      <form id="create-form">
+        <div class="form-group">
+          <label for="create-name">コンテンツ名</label>
+          <input type="text" id="create-name" required placeholder="例: 全社お知らせ">
+        </div>
+        <div class="form-group">
+          <label>種別</label>
+          <div style="display: flex; gap: 16px; margin-top: 4px;">
+            <label><input type="radio" name="create-type" value="pdf" onchange="onTypeChange()"> PDF</label>
+            <label><input type="radio" name="create-type" value="web" checked onchange="onTypeChange()"> Web URL</label>
+            <label><input type="radio" name="create-type" value="pdf_folder" onchange="onTypeChange()"> PDFフォルダ(SMB)</label>
+          </div>
+        </div>
+        <!-- PDF 用フィールド（Web がデフォルトのため初期非表示） -->
+        <div class="form-group hidden" id="create-file-group">
+          <label for="create-file">PDF ファイル</label>
+          <input type="file" id="create-file" accept=".pdf">
+        </div>
+        <!-- Web URL 用フィールド（デフォルト表示） -->
+        <div class="form-group" id="create-url-group">
+          <label for="create-url">URL</label>
+          <input type="url" id="create-url" placeholder="https://example.com">
+        </div>
+        <!-- PDFフォルダ（SMB共有）用フィールド -->
+        <div class="form-group hidden" id="create-smb-group">
+          <label for="create-smb-path">SMB パス（UNC形式）</label>
+          <input type="text" id="create-smb-path" placeholder="\\\\10.20.171.21\\share\\folder">
+          <label for="create-smb-username" style="margin-top:8px">ユーザー名</label>
+          <input type="text" id="create-smb-username" placeholder="SMB認証ユーザー名">
+          <label for="create-smb-password" style="margin-top:8px">パスワード</label>
+          <input type="password" id="create-smb-password" placeholder="SMB認証パスワード">
+          <label style="margin-top:8px">
+            <input type="checkbox" id="create-first-page-only" checked> 各PDFの1ページ目のみ表示
+          </label>
+        </div>
+        <div class="form-group hidden" id="create-duration-group">
+          <label for="create-duration">PDF ページ表示秒数</label>
+          <input type="number" id="create-duration" value="10" min="1" max="300">
+        </div>
+        <div class="form-group">
+          <label>
+            <input type="checkbox" id="create-proxy" onchange="onProxyChange('create')"> プロキシを使用
+          </label>
+        </div>
+        <div class="form-group hidden" id="create-proxy-url-group">
+          <label for="create-proxy-url">プロキシ URL</label>
+          <input type="url" id="create-proxy-url" placeholder="http://proxy.example.com:8080">
+        </div>
+        <div class="form-actions">
+          <button type="submit" class="btn btn-primary">登録</button>
+          <button type="button" class="btn btn-secondary" onclick="closeModal('create-modal')">キャンセル</button>
+        </div>
+      </form>
+    </div>
+  </div>
+
+  <!-- 編集モーダル -->
+  <div class="modal-overlay" id="edit-modal">
+    <div class="modal">
+      <h3 class="modal-title">コンテンツ編集</h3>
+      <form id="edit-form">
+        <input type="hidden" id="edit-id">
+        <input type="hidden" id="edit-type">
+        <div class="form-group">
+          <label for="edit-name">コンテンツ名</label>
+          <input type="text" id="edit-name" required>
+        </div>
+        <!-- Web コンテンツ用: URL 編集フィールド -->
+        <div class="form-group" id="edit-url-group">
+          <label for="edit-url">URL</label>
+          <input type="url" id="edit-url">
+        </div>
+        <!-- PDF コンテンツ用: ページ秒数フィールド -->
+        <div class="form-group" id="edit-duration-group">
+          <label for="edit-duration">PDF ページ表示秒数</label>
+          <input type="number" id="edit-duration" min="1" max="300">
+        </div>
+        <!-- PDFフォルダ（SMB共有）用フィールド -->
+        <div class="form-group hidden" id="edit-smb-group">
+          <label for="edit-smb-path">SMB パス（UNC形式）</label>
+          <input type="text" id="edit-smb-path" placeholder="\\\\10.20.171.21\\share\\folder">
+          <label for="edit-smb-username" style="margin-top:8px">ユーザー名</label>
+          <input type="text" id="edit-smb-username" placeholder="SMB認証ユーザー名">
+          <label for="edit-smb-password" style="margin-top:8px">パスワード（変更する場合のみ入力）</label>
+          <input type="password" id="edit-smb-password" placeholder="変更しない場合は空欄">
+          <label style="margin-top:8px">
+            <input type="checkbox" id="edit-first-page-only"> 各PDFの1ページ目のみ表示
+          </label>
+        </div>
+        <div class="form-group">
+          <label>
+            <input type="checkbox" id="edit-proxy" onchange="onProxyChange('edit')"> プロキシを使用
+          </label>
+        </div>
+        <div class="form-group hidden" id="edit-proxy-url-group">
+          <label for="edit-proxy-url">プロキシ URL</label>
+          <input type="url" id="edit-proxy-url">
+        </div>
+        <div class="form-actions">
+          <button type="submit" class="btn btn-primary">更新</button>
+          <button type="button" class="btn btn-secondary" onclick="closeModal('edit-modal')">キャンセル</button>
+        </div>
+      </form>
+    </div>
+  </div>
+
+  <script src="js/api.js"></script>
+  <script src="js/auth.js"></script>
+  <script>
+    (async () => {
+      await checkAuth();
+      setActiveNav();
+      await loadContents();
+    })();
+
+    /** 取得済みコンテンツ一覧（詳細モーダル用に保持） */
+    let allContentsData = [];
+
+    /**
+     * コンテンツ一覧を取得してカード型グリッドで表示する。
+     * カードにはコンテンツ名のみ表示し、クリックで詳細モーダルを開く。
+     */
+    async function loadContents() {
+      try {
+        const data = await api.get('/api/contents');
+        allContentsData = data.contents;
+        const grid = document.getElementById('contents-grid');
+
+        if (data.contents.length === 0) {
+          grid.innerHTML = '<p class="text-center" style="grid-column: 1 / -1; color: #6b7280; padding: 20px;">コンテンツが登録されていません</p>';
+          return;
+        }
+
+        // 各コンテンツをカードとして描画（名前のみ表示）
+        grid.innerHTML = data.contents.map((c, i) => `
+          <div class="content-card" onclick="showContentDetailModal(${i})">
+            <span class="card-name">${escapeHtml(c.name)}</span>
+          </div>
+        `).join('');
+      } catch (err) {
+        showAlert(err.message, 'error');
+      }
+    }
+
+    /**
+     * コンテンツ詳細モーダルを表示する。
+     * 種別・URL・秒数・プロキシの確認と、編集・削除操作が可能。
+     * @param {number} index - allContentsData 配列のインデックス
+     */
+    function showContentDetailModal(index) {
+      const c = allContentsData[index];
+      if (!c) return;
+
+      // コンテンツ名
+      document.getElementById('cd-name').textContent = c.name;
+
+      // 種別バッジ
+      document.getElementById('cd-type').innerHTML =
+        `<span class="badge badge-${c.type}">${c.type.toUpperCase()}</span>`;
+
+      // URL / ファイルパス / SMBパス
+      let urlOrFile;
+      if (c.type === 'web') {
+        urlOrFile = `<a href="${escapeHtml(c.url)}" target="_blank">${escapeHtml(c.url)}</a>`;
+      } else if (c.type === 'pdf_folder') {
+        urlOrFile = `${escapeHtml(c.smb_path || '')}<br><small>User: ${escapeHtml(c.smb_username || '')}</small><br><small>${c.first_page_only ? '1ページ目のみ' : '全ページ表示'}</small>`;
+      } else {
+        urlOrFile = c.file_path ? escapeHtml(c.file_path) : '—';
+      }
+      document.getElementById('cd-url').innerHTML = urlOrFile;
+
+      // ページ秒数（PDF時のみ表示）
+      const durationRow = document.getElementById('cd-duration-row');
+      if (c.type === 'pdf' && c.pdf_page_duration) {
+        document.getElementById('cd-duration').textContent = c.pdf_page_duration + '秒';
+        durationRow.style.display = '';
+      } else {
+        durationRow.style.display = 'none';
+      }
+
+      // プロキシ
+      const proxyRow = document.getElementById('cd-proxy-row');
+      if (c.use_proxy) {
+        document.getElementById('cd-proxy').textContent = c.proxy_url || 'あり';
+        proxyRow.style.display = '';
+      } else {
+        proxyRow.style.display = 'none';
+      }
+
+      // 編集ボタン: 詳細モーダルを閉じて編集モーダルを開く
+      document.getElementById('cd-edit-btn').onclick = () => {
+        closeModal('content-detail-modal');
+        showEditContentModal(c);
+      };
+
+      // 削除ボタン
+      document.getElementById('cd-delete-btn').onclick = () => {
+        closeModal('content-detail-modal');
+        deleteContent(c.id, c.name);
+      };
+
+      document.getElementById('content-detail-modal').classList.add('active');
+    }
+
+    /** 種別ラジオボタン変更時: PDF/Web/PDFフォルダ 用フィールドの表示切替 */
+    function onTypeChange() {
+      const type = document.querySelector('input[name="create-type"]:checked').value;
+      document.getElementById('create-file-group').classList.toggle('hidden', type !== 'pdf');
+      document.getElementById('create-url-group').classList.toggle('hidden', type !== 'web');
+      document.getElementById('create-duration-group').classList.toggle('hidden', type !== 'pdf');
+      document.getElementById('create-smb-group').classList.toggle('hidden', type !== 'pdf_folder');
+    }
+
+    /** プロキシチェックボックス変更時 */
+    function onProxyChange(prefix) {
+      const checked = document.getElementById(`${prefix}-proxy`).checked;
+      document.getElementById(`${prefix}-proxy-url-group`).classList.toggle('hidden', !checked);
+    }
+
+    function showCreateModal() {
+      document.getElementById('create-name').value = '';
+      document.querySelector('input[name="create-type"][value="web"]').checked = true;
+      document.getElementById('create-file').value = '';
+      document.getElementById('create-url').value = '';
+      document.getElementById('create-duration').value = '10';
+      document.getElementById('create-proxy').checked = false;
+      document.getElementById('create-proxy-url').value = '';
+      // SMB フィールドのリセット
+      document.getElementById('create-smb-path').value = '';
+      document.getElementById('create-smb-username').value = '';
+      document.getElementById('create-smb-password').value = '';
+      document.getElementById('create-first-page-only').checked = true;
+      onTypeChange();
+      onProxyChange('create');
+      document.getElementById('create-modal').classList.add('active');
+    }
+
+    /**
+     * 編集モーダルを表示する。
+     * 種別に応じて URL フィールド（Web）または秒数フィールド（PDF）を切り替える。
+     * @param {Object} content - コンテンツオブジェクト
+     */
+    function showEditContentModal(content) {
+      document.getElementById('edit-id').value = content.id;
+      document.getElementById('edit-type').value = content.type;
+      document.getElementById('edit-name').value = content.name;
+
+      // 種別に応じてフィールドの表示を切り替え
+      const isPdfFolder = content.type === 'pdf_folder';
+      const isWeb = content.type === 'web';
+      const isPdf = content.type === 'pdf';
+      document.getElementById('edit-url-group').classList.toggle('hidden', !isWeb);
+      document.getElementById('edit-duration-group').classList.toggle('hidden', !isPdf);
+      document.getElementById('edit-smb-group').classList.toggle('hidden', !isPdfFolder);
+
+      // 各フィールドに値をセット
+      document.getElementById('edit-url').value = content.url || '';
+      document.getElementById('edit-duration').value = content.pdf_page_duration || '';
+      // SMB フィールドに値をセット（pdf_folder の場合）
+      document.getElementById('edit-smb-path').value = content.smb_path || '';
+      document.getElementById('edit-smb-username').value = content.smb_username || '';
+      document.getElementById('edit-smb-password').value = '';  // パスワードは常に空（変更時のみ入力）
+      document.getElementById('edit-first-page-only').checked = content.first_page_only === 1 || content.first_page_only === true;
+      document.getElementById('edit-proxy').checked = !!content.use_proxy;
+      document.getElementById('edit-proxy-url').value = content.proxy_url || '';
+      onProxyChange('edit');
+      document.getElementById('edit-modal').classList.add('active');
+    }
+
+    function closeModal(modalId) {
+      document.getElementById(modalId).classList.remove('active');
+    }
+
+    /** 新規作成フォーム送信 */
+    document.getElementById('create-form').addEventListener('submit', async (e) => {
+      e.preventDefault();
+      const type = document.querySelector('input[name="create-type"]:checked').value;
+      const formData = new FormData();
+      formData.append('name', document.getElementById('create-name').value);
+      formData.append('type', type);
+
+      if (type === 'pdf') {
+        const fileInput = document.getElementById('create-file');
+        if (!fileInput.files[0]) {
+          showAlert('PDF ファイルを選択してください', 'error');
+          return;
+        }
+        formData.append('file', fileInput.files[0]);
+        formData.append('pdf_page_duration', document.getElementById('create-duration').value);
+      } else if (type === 'pdf_folder') {
+        // PDFフォルダ（SMB共有）: SMB接続情報を送信
+        formData.append('smb_path', document.getElementById('create-smb-path').value);
+        formData.append('smb_username', document.getElementById('create-smb-username').value);
+        formData.append('smb_password', document.getElementById('create-smb-password').value);
+        formData.append('first_page_only', document.getElementById('create-first-page-only').checked ? '1' : '0');
+      } else {
+        formData.append('url', document.getElementById('create-url').value);
+      }
+
+      formData.append('use_proxy', document.getElementById('create-proxy').checked ? '1' : '');
+      if (document.getElementById('create-proxy').checked) {
+        formData.append('proxy_url', document.getElementById('create-proxy-url').value);
+      }
+
+      try {
+        await api.postForm('/api/contents', formData);
+        showAlert('コンテンツを登録しました', 'success');
+        closeModal('create-modal');
+        await loadContents();
+      } catch (err) {
+        showAlert(err.message, 'error');
+      }
+    });
+
+    /** 編集フォーム送信 */
+    document.getElementById('edit-form').addEventListener('submit', async (e) => {
+      e.preventDefault();
+      const editId = document.getElementById('edit-id').value;
+      try {
+        const editType = document.getElementById('edit-type').value;
+        const body = {
+          name: document.getElementById('edit-name').value,
+          url: document.getElementById('edit-url').value || null,
+          pdf_page_duration: document.getElementById('edit-duration').value || null,
+          use_proxy: document.getElementById('edit-proxy').checked,
+          proxy_url: document.getElementById('edit-proxy-url').value || null
+        };
+        // pdf_folder の場合は SMB フィールドも送信
+        if (editType === 'pdf_folder') {
+          body.smb_path = document.getElementById('edit-smb-path').value || null;
+          body.smb_username = document.getElementById('edit-smb-username').value || null;
+          // パスワードは入力がある場合のみ送信（空欄なら既存値を維持）
+          const pwd = document.getElementById('edit-smb-password').value;
+          if (pwd) body.smb_password = pwd;
+          body.first_page_only = document.getElementById('edit-first-page-only').checked;
+        }
+        await api.put(`/api/contents/${editId}`, body);
+        showAlert('コンテンツを更新しました', 'success');
+        closeModal('edit-modal');
+        await loadContents();
+      } catch (err) {
+        showAlert(err.message, 'error');
+      }
+    });
+
+    async function deleteContent(contentId, name) {
+      if (!confirm(`コンテンツ「${name}」を削除しますか？`)) return;
+      try {
+        await api.delete(`/api/contents/${contentId}`);
+        showAlert('コンテンツを削除しました', 'success');
+        await loadContents();
+      } catch (err) {
+        showAlert(err.message, 'error');
+      }
+    }
+  </script>
+</body>
+</html>

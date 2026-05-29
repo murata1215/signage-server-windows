@@ -1,0 +1,252 @@
+<!DOCTYPE html>
+<html lang="ja">
+<head>
+  <meta charset="UTF-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1.0">
+  <title>ユーザー管理 - サイネージ管理</title>
+  <link rel="stylesheet" href="css/admin.css">
+</head>
+<body>
+  <div class="header">
+    <h1>サイネージ管理</h1>
+    <div class="header-right">
+      <span class="user-info"></span>
+      <button class="logout-btn" onclick="logout()">ログアウト</button>
+    </div>
+  </div>
+
+  <div class="nav">
+    <a href="index.html">ダッシュボード</a>
+    <a href="users.html" class="active nav-admin-only">ユーザー管理</a>
+    <a href="offices.html" class="nav-admin-only">拠点管理</a>
+    <a href="clients.html">端末管理</a>
+    <a href="contents.html">コンテンツ管理</a>
+    <a href="schedule.html">スケジュール</a>
+  </div>
+
+  <div class="main">
+    <h2 class="page-title">ユーザー管理</h2>
+
+    <!-- ツールバー: 新規作成ボタン -->
+    <div class="toolbar">
+      <div></div>
+      <button class="btn btn-primary" onclick="showCreateModal()">+ 新規ユーザー</button>
+    </div>
+
+    <!-- ユーザー一覧テーブル -->
+    <div class="card">
+      <div class="table-wrapper">
+        <table>
+          <thead>
+            <tr>
+              <th>ID</th>
+              <th>ユーザー名</th>
+              <th>表示名</th>
+              <th>ロール</th>
+              <th>所属拠点</th>
+              <th>操作</th>
+            </tr>
+          </thead>
+          <tbody id="users-table">
+            <tr><td colspan="6" class="loading">読み込み中...</td></tr>
+          </tbody>
+        </table>
+      </div>
+    </div>
+  </div>
+
+  <!-- ============================================================
+       新規作成 / 編集モーダル
+       ============================================================ -->
+  <div class="modal-overlay" id="user-modal">
+    <div class="modal">
+      <h3 class="modal-title" id="modal-title">新規ユーザー</h3>
+      <form id="user-form">
+        <input type="hidden" id="edit-id">
+        <div class="form-group">
+          <label for="form-username">ユーザー名</label>
+          <input type="text" id="form-username" required>
+        </div>
+        <div class="form-group" id="password-group">
+          <label for="form-password">パスワード</label>
+          <input type="password" id="form-password">
+        </div>
+        <div class="form-group">
+          <label for="form-display-name">表示名</label>
+          <input type="text" id="form-display-name" required>
+        </div>
+        <div class="form-group">
+          <label for="form-role">ロール</label>
+          <select id="form-role" onchange="onRoleChange()">
+            <option value="admin">admin（システム管理者）</option>
+            <option value="hq">hq（本社権限）</option>
+            <option value="branch">branch（拠点管理者）</option>
+          </select>
+        </div>
+        <div class="form-group" id="office-group">
+          <label for="form-office">所属拠点</label>
+          <select id="form-office">
+            <option value="">（なし）</option>
+          </select>
+        </div>
+        <div class="form-actions">
+          <button type="submit" class="btn btn-primary">保存</button>
+          <button type="button" class="btn btn-secondary" onclick="closeModal()">キャンセル</button>
+        </div>
+      </form>
+    </div>
+  </div>
+
+  <script src="js/api.js"></script>
+  <script src="js/auth.js"></script>
+  <script>
+    /** 拠点一覧キャッシュ（ロール変更時のセレクトボックス更新に使用） */
+    let offices = [];
+
+    /** 初期化: 認証チェック → 拠点一覧取得 → ユーザー一覧表示 */
+    (async () => {
+      await checkAuth();
+      setActiveNav();
+      await loadOffices();
+      await loadUsers();
+    })();
+
+    /** 拠点一覧を取得してセレクトボックスに反映 */
+    async function loadOffices() {
+      try {
+        const data = await api.get('/api/offices');
+        offices = data.offices;
+        const select = document.getElementById('form-office');
+        select.innerHTML = '<option value="">（なし）</option>' +
+          offices.map(o => `<option value="${o.id}">${escapeHtml(o.name)}</option>`).join('');
+      } catch (err) {
+        console.error('拠点一覧取得エラー:', err);
+      }
+    }
+
+    /** ユーザー一覧を取得してテーブルに表示 */
+    async function loadUsers() {
+      try {
+        const data = await api.get('/api/users');
+        const tbody = document.getElementById('users-table');
+
+        // 拠点名のマッピング
+        const officeMap = {};
+        offices.forEach(o => { officeMap[o.id] = o.name; });
+
+        tbody.innerHTML = data.users.map(user => `
+          <tr>
+            <td>${user.id}</td>
+            <td>${escapeHtml(user.username)}</td>
+            <td>${escapeHtml(user.display_name)}</td>
+            <td><span class="badge badge-${user.role}">${user.role}</span></td>
+            <td>${user.office_id ? escapeHtml(officeMap[user.office_id] || '不明') : '—'}</td>
+            <td>
+              <button class="btn btn-secondary btn-sm" onclick="showEditModal(${user.id})">編集</button>
+              <button class="btn btn-danger btn-sm" onclick="deleteUser(${user.id}, '${escapeHtml(user.username)}')">削除</button>
+            </td>
+          </tr>
+        `).join('');
+      } catch (err) {
+        console.error('ユーザー一覧取得エラー:', err);
+        showAlert(err.message, 'error');
+      }
+    }
+
+    /** ロール変更時: branch なら拠点選択を表示 */
+    function onRoleChange() {
+      const role = document.getElementById('form-role').value;
+      const officeGroup = document.getElementById('office-group');
+      officeGroup.style.display = role === 'branch' ? 'block' : 'none';
+    }
+
+    /** 新規作成モーダルを表示 */
+    function showCreateModal() {
+      document.getElementById('modal-title').textContent = '新規ユーザー';
+      document.getElementById('edit-id').value = '';
+      document.getElementById('form-username').value = '';
+      document.getElementById('form-username').disabled = false;
+      document.getElementById('form-password').value = '';
+      document.getElementById('form-password').required = true;
+      document.getElementById('password-group').querySelector('label').textContent = 'パスワード';
+      document.getElementById('form-display-name').value = '';
+      document.getElementById('form-role').value = 'branch';
+      document.getElementById('form-office').value = '';
+      onRoleChange();
+      document.getElementById('user-modal').classList.add('active');
+    }
+
+    /** 編集モーダルを表示: 指定 ID のユーザー情報をフォームに反映 */
+    async function showEditModal(userId) {
+      try {
+        const data = await api.get('/api/users');
+        const user = data.users.find(u => u.id === userId);
+        if (!user) return;
+
+        document.getElementById('modal-title').textContent = 'ユーザー編集';
+        document.getElementById('edit-id').value = user.id;
+        document.getElementById('form-username').value = user.username;
+        document.getElementById('form-username').disabled = true;
+        document.getElementById('form-password').value = '';
+        document.getElementById('form-password').required = false;
+        document.getElementById('password-group').querySelector('label').textContent = 'パスワード（変更する場合のみ）';
+        document.getElementById('form-display-name').value = user.display_name;
+        document.getElementById('form-role').value = user.role;
+        document.getElementById('form-office').value = user.office_id || '';
+        onRoleChange();
+        document.getElementById('user-modal').classList.add('active');
+      } catch (err) {
+        showAlert(err.message, 'error');
+      }
+    }
+
+    /** モーダルを閉じる */
+    function closeModal() {
+      document.getElementById('user-modal').classList.remove('active');
+    }
+
+    /** フォーム送信: 新規作成 or 更新 */
+    document.getElementById('user-form').addEventListener('submit', async (e) => {
+      e.preventDefault();
+      const editId = document.getElementById('edit-id').value;
+      const body = {
+        display_name: document.getElementById('form-display-name').value,
+        role: document.getElementById('form-role').value,
+        office_id: document.getElementById('form-office').value || null
+      };
+
+      try {
+        if (editId) {
+          // 更新
+          const password = document.getElementById('form-password').value;
+          if (password) body.password = password;
+          await api.put(`/api/users/${editId}`, body);
+          showAlert('ユーザーを更新しました', 'success');
+        } else {
+          // 新規作成
+          body.username = document.getElementById('form-username').value;
+          body.password = document.getElementById('form-password').value;
+          await api.post('/api/users', body);
+          showAlert('ユーザーを作成しました', 'success');
+        }
+        closeModal();
+        await loadUsers();
+      } catch (err) {
+        showAlert(err.message, 'error');
+      }
+    });
+
+    /** ユーザー削除（確認ダイアログ付き） */
+    async function deleteUser(userId, username) {
+      if (!confirm(`ユーザー「${username}」を削除しますか？`)) return;
+      try {
+        await api.delete(`/api/users/${userId}`);
+        showAlert('ユーザーを削除しました', 'success');
+        await loadUsers();
+      } catch (err) {
+        showAlert(err.message, 'error');
+      }
+    }
+  </script>
+</body>
+</html>

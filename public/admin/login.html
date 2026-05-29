@@ -1,0 +1,82 @@
+<!DOCTYPE html>
+<html lang="ja">
+<head>
+  <meta charset="UTF-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1.0">
+  <title>ログイン - サイネージ管理</title>
+  <link rel="stylesheet" href="css/admin.css">
+</head>
+<body>
+  <!-- ============================================================
+       ログイン画面
+       中央配置のログインカードにユーザー名・パスワード入力フォームを表示する。
+       POST /api/auth/login を呼び出し、成功時にダッシュボードへリダイレクトする。
+       ============================================================ -->
+  <div class="login-container">
+    <div class="login-card">
+      <h1>サイネージ管理</h1>
+      <p class="subtitle">デジタルサイネージ管理システム</p>
+
+      <!-- エラーメッセージ表示エリア -->
+      <div id="error-message" class="alert alert-error hidden"></div>
+
+      <form id="login-form">
+        <div class="form-group">
+          <label for="username">ユーザー名</label>
+          <input type="text" id="username" name="username" required autofocus
+                 placeholder="ユーザー名を入力">
+        </div>
+        <div class="form-group">
+          <label for="password">パスワード</label>
+          <input type="password" id="password" name="password" required
+                 placeholder="パスワードを入力">
+        </div>
+        <div class="form-actions">
+          <button type="submit" class="btn btn-primary" style="width: 100%; justify-content: center;">
+            ログイン
+          </button>
+        </div>
+      </form>
+    </div>
+  </div>
+
+  <script src="js/api.js"></script>
+  <script>
+    /**
+     * ログインフォームの送信処理
+     * ユーザー名とパスワードを POST /api/auth/login に送信し、
+     * 成功時にダッシュボードにリダイレクトする。
+     */
+    document.getElementById('login-form').addEventListener('submit', async (e) => {
+      e.preventDefault();
+
+      const username = document.getElementById('username').value;
+      const password = document.getElementById('password').value;
+      const errorEl = document.getElementById('error-message');
+
+      // エラーメッセージをクリア
+      errorEl.classList.add('hidden');
+
+      try {
+        await api.post('/api/auth/login', { username, password });
+        // ログイン成功: ダッシュボードにリダイレクト
+        window.location.href = `${BASE_PATH}/admin/`;
+      } catch (err) {
+        // ログイン失敗: エラーメッセージを表示
+        errorEl.textContent = err.message;
+        errorEl.classList.remove('hidden');
+      }
+    });
+
+    // 既にログイン済みの場合はダッシュボードにリダイレクト
+    (async () => {
+      try {
+        await api.get('/api/auth/me');
+        window.location.href = `${BASE_PATH}/admin/`;
+      } catch {
+        // 未ログイン: そのまま表示
+      }
+    })();
+  </script>
+</body>
+</html>

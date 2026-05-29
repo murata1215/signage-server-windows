@@ -1,0 +1,170 @@
+<!DOCTYPE html>
+<html lang="ja">
+<head>
+  <meta charset="UTF-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1.0">
+  <title>拠点管理 - サイネージ管理</title>
+  <link rel="stylesheet" href="css/admin.css">
+</head>
+<body>
+  <div class="header">
+    <h1>サイネージ管理</h1>
+    <div class="header-right">
+      <span class="user-info"></span>
+      <button class="logout-btn" onclick="logout()">ログアウト</button>
+    </div>
+  </div>
+
+  <div class="nav">
+    <a href="index.html">ダッシュボード</a>
+    <a href="users.html" class="nav-admin-only">ユーザー管理</a>
+    <a href="offices.html" class="active nav-admin-only">拠点管理</a>
+    <a href="clients.html">端末管理</a>
+    <a href="contents.html">コンテンツ管理</a>
+    <a href="schedule.html">スケジュール</a>
+  </div>
+
+  <div class="main">
+    <h2 class="page-title">拠点管理</h2>
+
+    <div class="toolbar">
+      <div></div>
+      <button class="btn btn-primary" onclick="showCreateModal()">+ 新規拠点</button>
+    </div>
+
+    <div class="card">
+      <div class="table-wrapper">
+        <table>
+          <thead>
+            <tr>
+              <th>ID</th>
+              <th>拠点名</th>
+              <th>拠点コード</th>
+              <th>作成日</th>
+              <th>操作</th>
+            </tr>
+          </thead>
+          <tbody id="offices-table">
+            <tr><td colspan="5" class="loading">読み込み中...</td></tr>
+          </tbody>
+        </table>
+      </div>
+    </div>
+  </div>
+
+  <!-- 新規作成 / 編集モーダル -->
+  <div class="modal-overlay" id="office-modal">
+    <div class="modal">
+      <h3 class="modal-title" id="modal-title">新規拠点</h3>
+      <form id="office-form">
+        <input type="hidden" id="edit-id">
+        <div class="form-group">
+          <label for="form-name">拠点名</label>
+          <input type="text" id="form-name" required placeholder="例: 名古屋営業所">
+        </div>
+        <div class="form-group">
+          <label for="form-code">拠点コード</label>
+          <input type="text" id="form-code" required placeholder="例: NGY"
+                 style="text-transform: uppercase;">
+        </div>
+        <div class="form-actions">
+          <button type="submit" class="btn btn-primary">保存</button>
+          <button type="button" class="btn btn-secondary" onclick="closeModal()">キャンセル</button>
+        </div>
+      </form>
+    </div>
+  </div>
+
+  <script src="js/api.js"></script>
+  <script src="js/auth.js"></script>
+  <script>
+    (async () => {
+      await checkAuth();
+      setActiveNav();
+      await loadOffices();
+    })();
+
+    /** 拠点一覧を取得してテーブルに表示 */
+    async function loadOffices() {
+      try {
+        const data = await api.get('/api/offices');
+        const tbody = document.getElementById('offices-table');
+
+        if (data.offices.length === 0) {
+          tbody.innerHTML = '<tr><td colspan="5" class="text-center">拠点が登録されていません</td></tr>';
+          return;
+        }
+
+        tbody.innerHTML = data.offices.map(office => `
+          <tr>
+            <td>${office.id}</td>
+            <td>${escapeHtml(office.name)}</td>
+            <td><code>${escapeHtml(office.code)}</code></td>
+            <td>${office.created_at || '—'}</td>
+            <td>
+              <button class="btn btn-secondary btn-sm" onclick='showEditModal(${JSON.stringify(office)})'>編集</button>
+              <button class="btn btn-danger btn-sm" onclick="deleteOffice(${office.id}, '${escapeHtml(office.name)}')">削除</button>
+            </td>
+          </tr>
+        `).join('');
+      } catch (err) {
+        showAlert(err.message, 'error');
+      }
+    }
+
+    function showCreateModal() {
+      document.getElementById('modal-title').textContent = '新規拠点';
+      document.getElementById('edit-id').value = '';
+      document.getElementById('form-name').value = '';
+      document.getElementById('form-code').value = '';
+      document.getElementById('office-modal').classList.add('active');
+    }
+
+    function showEditModal(office) {
+      document.getElementById('modal-title').textContent = '拠点編集';
+      document.getElementById('edit-id').value = office.id;
+      document.getElementById('form-name').value = office.name;
+      document.getElementById('form-code').value = office.code;
+      document.getElementById('office-modal').classList.add('active');
+    }
+
+    function closeModal() {
+      document.getElementById('office-modal').classList.remove('active');
+    }
+
+    document.getElementById('office-form').addEventListener('submit', async (e) => {
+      e.preventDefault();
+      const editId = document.getElementById('edit-id').value;
+      const body = {
+        name: document.getElementById('form-name').value,
+        code: document.getElementById('form-code').value.toUpperCase()
+      };
+
+      try {
+        if (editId) {
+          await api.put(`/api/offices/${editId}`, body);
+          showAlert('拠点を更新しました', 'success');
+        } else {
+          await api.post('/api/offices', body);
+          showAlert('拠点を作成しました', 'success');
+        }
+        closeModal();
+        await loadOffices();
+      } catch (err) {
+        showAlert(err.message, 'error');
+      }
+    });
+
+    async function deleteOffice(officeId, name) {
+      if (!confirm(`拠点「${name}」を削除しますか？`)) return;
+      try {
+        await api.delete(`/api/offices/${officeId}`);
+        showAlert('拠点を削除しました', 'success');
+        await loadOffices();
+      } catch (err) {
+        showAlert(err.message, 'error');
+      }
+    }
+  </script>
+</body>
+</html>
