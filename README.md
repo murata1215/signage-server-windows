@@ -134,3 +134,9 @@ scripts/               — セットアップ・APK同期スクリプト
 | NODE_ENV | development | 実行環境 |
 | SESSION_SECRET | (内蔵値) | セッション暗号化キー（本番では必ず変更） |
 | SIGNAGE_ENCRYPTION_KEY | (内蔵値) | SMB パスワード暗号化キー（AES-256-CBC） |
+
+## Git リポジトリ
+
+- **リポジトリ**: https://github.com/murata1215/signage-server
+- **ブランチ**: `master`
+- **デプロイ先**: `D:\tsinternal\signage-server-windows\`
