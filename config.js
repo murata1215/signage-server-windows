@@ -45,6 +45,22 @@ module.exports = {
     intervalSeconds: 60
   },
 
+  /**
+   * MEBIUS Oracle DB 接続設定（マスタ連携用）
+   * password はフォールバック値を持たない（2026-09-03 削除: パスワードのハードコードは
+   * git 履歴に残るセキュリティリスクのため）。環境変数 MEBIUS_ORACLE_PASSWORD が
+   * 未設定の場合、Oracle 同期機能（routes/sync.js）は接続エラーとなる。
+   */
+  oracle: {
+    host: process.env.MEBIUS_ORACLE_HOST || '10.214.8.8',
+    port: parseInt(process.env.MEBIUS_ORACLE_PORT) || 1521,
+    service: process.env.MEBIUS_ORACLE_SERVICE || 'MEBIUSPDB',
+    user: process.env.MEBIUS_ORACLE_USER || 'mebius',
+    password: process.env.MEBIUS_ORACLE_PASSWORD,
+    /** 同期対象の会社コード */
+    companyCodes: ['05', '30']
+  },
+
   /** 各種デフォルト値 */
   defaults: {
     /** 再生開始時刻 */

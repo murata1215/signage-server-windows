@@ -1,5 +1,53 @@
 # Changelog
 
+## 2026-09-03: config.js の Oracle パスワードのハードコード削除（コミット前セキュリティ対応）
+
+- `config.js` の `oracle.password` にフォールバックとして実パスワードがハードコードされていた
+  ものを発見（`routes/sync.js` の MEBIUS 連携機能実装時に混入、下記参照）。git 履歴に残る前に
+  デフォルト値を削除し、`process.env.MEBIUS_ORACLE_PASSWORD` の指定を必須化（未設定時は
+  Oracle 同期機能が接続エラーとなる）
+- `.gitignore` に `db/backups/`・`scripts/*.log`・`.devrelay-output-history/` を追加
+  （運用生成物であり、リポジトリに含める意図のないもの）
+
+## 2026-09-03（記録漏れの遡及ドキュメント化）: MEBIUS Oracle DB 連携 + company_code マルチテナント化 + Android dev/prod チャネル分離
+
+以下は既に実装・稼働済みだったがドキュメント未整備だったため、このタイミングでまとめて記録する
+（実装日時そのものは本エントリの日付と一致しない可能性がある）。
+
+- **マルチテナント化**: 全テーブルに `company_code`（2桁）を追加し、会社単位でデータを分離。
+  `db/init.js` で「DEFAULT '30' 付きで ADD COLUMN → NOT NULL 制約付きでテーブル再作成」の
+  2段階マイグレーションを実施
+- **MEBIUS Oracle DB 連携**（`lib/oracle.js` / `routes/sync.js` / `public/admin/sync.html`）:
+  `oracledb` Thin モードで MEBIUS の部門・社員マスタを取得し、`POST /api/sync/mebius`
+  （admin 限定）で `offices` / `users` へ UPSERT 同期する機能を追加
+- **Android APK dev/prod チャネル分離**（詳細は MEMORY.md 参照）: `clients.is_dev` フラグ、
+  `uploads/android/{dev,prod,backup}/` 構成、`routes/player.js` の
+  `resolveAndroidChannelDir()`、`scripts/promote-to-prod.ps1` / `rollback-prod.ps1` を追加。
+  `git push` 直後の未検証 APK が本番機に即配信される問題を解消
+
+## 2026-09-02: YouTube タイプ追加 + version 未更新バグ修正 + クライアント error153 対応依頼
+
+- `db/schema.sql` / `db/init.js`: contents.type の CHECK 制約に `youtube` を追加（マイグレーションは
+  生きている contents テーブルを RENAME しない SQLite 公式12-step手順で実施。FK破壊なしを
+  `PRAGMA foreign_key_check` + DDL文字列検証 + 前後件数一致で確認済み。バックアップは
+  `db/backups/` に VACUUM INTO で自動生成）
+- `routes/contents.js`: `type='youtube'` の CRUD 対応（URL は youtube.com/youtu.be/youtube-nocookie.com のみ許可）
+- `routes/player.js`: `type='youtube'` は `duration_seconds=0` をそのまま配信（0=動画の長さ、クライアント側で解釈）。
+  pdf/web/pdf_folder の既定秒数フォールバック挙動は不変
+- `public/admin/contents.html` / `schedule.html`: YouTube タイプの作成・表示・秒数入力（0許容）に対応
+- **バグ修正**: `routes/contents.js` の PUT/DELETE がコンテンツ変更時に `schedules.version` を
+  更新しておらず、端末が古いプレイリストをキャッシュし続ける事故が発生（結合テストで全社共通
+  スケジュールに投入した検証用 YouTube コンテンツが、削除後も稼働端末 dt-astbx5-01〜04 に残留・再生）。
+  `bumpSchedulesForContent()` を追加し PUT/DELETE から呼び出すよう修正。DELETE は CASCADE で
+  `schedule_contents` が消える前に呼ぶようトランザクション化。検証用ダミーデータ（tisa-android1個別
+  スケジュール）で動作確認済み、稼働端末には触れていない
+- 応急処置: global スケジュール（id=1）の version を手動 +1 し、混入していた幽霊プレイリストを解消
+- `CLAUDE.md`: 「結合テストで global スケジュールにテストデータを入れない」運用ルールを追記
+- クライアント側（signage-client-android）と DevRelay 経由で連携:
+  YouTube error153（`file://` origin による IFrame API の origin 検証失敗）を報告し、
+  `loadDataWithBaseURL` + `playerVars.origin` 明示による修正を依頼 → v1.83（version_code=83）で対応済み
+  （コミット `b2b4c28`）。ライブ配信の強制送り上限（1時間）は v1.82 で実装済みと確認
+
 ## 2026-05-27: pdf_folder バグ修正 + 編集UI改善
 
 - `routes/player.js`: 端末個別スケジュール（client scope）に pdf_folder 処理が未実装だった問題を修正（smb_path 等が null で返っていた）

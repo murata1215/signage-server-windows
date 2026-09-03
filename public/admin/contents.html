@@ -22,6 +22,7 @@
     <a href="clients.html">端末管理</a>
     <a href="contents.html" class="active">コンテンツ管理</a>
     <a href="schedule.html">スケジュール</a>
+    <a href="sync.html" class="nav-admin-only">マスタ連携</a>
   </div>
 
   <div class="main">
@@ -85,6 +86,7 @@
             <label><input type="radio" name="create-type" value="pdf" onchange="onTypeChange()"> PDF</label>
             <label><input type="radio" name="create-type" value="web" checked onchange="onTypeChange()"> Web URL</label>
             <label><input type="radio" name="create-type" value="pdf_folder" onchange="onTypeChange()"> PDFフォルダ(SMB)</label>
+            <label><input type="radio" name="create-type" value="youtube" onchange="onTypeChange()"> YouTube</label>
           </div>
         </div>
         <!-- PDF 用フィールド（Web がデフォルトのため初期非表示） -->
@@ -92,9 +94,9 @@
           <label for="create-file">PDF ファイル</label>
           <input type="file" id="create-file" accept=".pdf">
         </div>
-        <!-- Web URL 用フィールド（デフォルト表示） -->
+        <!-- Web / YouTube URL 用フィールド（デフォルト表示） -->
         <div class="form-group" id="create-url-group">
-          <label for="create-url">URL</label>
+          <label for="create-url" id="create-url-label">URL</label>
           <input type="url" id="create-url" placeholder="https://example.com">
         </div>
         <!-- PDFフォルダ（SMB共有）用フィールド -->
@@ -141,9 +143,9 @@
           <label for="edit-name">コンテンツ名</label>
           <input type="text" id="edit-name" required>
         </div>
-        <!-- Web コンテンツ用: URL 編集フィールド -->
+        <!-- Web / YouTube コンテンツ用: URL 編集フィールド -->
         <div class="form-group" id="edit-url-group">
-          <label for="edit-url">URL</label>
+          <label for="edit-url" id="edit-url-label">URL</label>
           <input type="url" id="edit-url">
         </div>
         <!-- PDF コンテンツ用: ページ秒数フィールド -->
@@ -236,7 +238,7 @@
 
       // URL / ファイルパス / SMBパス
       let urlOrFile;
-      if (c.type === 'web') {
+      if (c.type === 'web' || c.type === 'youtube') {
         urlOrFile = `<a href="${escapeHtml(c.url)}" target="_blank">${escapeHtml(c.url)}</a>`;
       } else if (c.type === 'pdf_folder') {
         urlOrFile = `${escapeHtml(c.smb_path || '')}<br><small>User: ${escapeHtml(c.smb_username || '')}</small><br><small>${c.first_page_only ? '1ページ目のみ' : '全ページ表示'}</small>`;
@@ -278,13 +280,20 @@
       document.getElementById('content-detail-modal').classList.add('active');
     }
 
-    /** 種別ラジオボタン変更時: PDF/Web/PDFフォルダ 用フィールドの表示切替 */
+    /** 種別ラジオボタン変更時: PDF/Web/PDFフォルダ/YouTube 用フィールドの表示切替 */
     function onTypeChange() {
       const type = document.querySelector('input[name="create-type"]:checked').value;
+      // URL フィールドは web と youtube で共用する
+      const isUrlType = (type === 'web' || type === 'youtube');
       document.getElementById('create-file-group').classList.toggle('hidden', type !== 'pdf');
-      document.getElementById('create-url-group').classList.toggle('hidden', type !== 'web');
+      document.getElementById('create-url-group').classList.toggle('hidden', !isUrlType);
       document.getElementById('create-duration-group').classList.toggle('hidden', type !== 'pdf');
       document.getElementById('create-smb-group').classList.toggle('hidden', type !== 'pdf_folder');
+
+      document.getElementById('create-url-label').textContent = type === 'youtube' ? 'YouTube URL' : 'URL';
+      document.getElementById('create-url').placeholder = type === 'youtube'
+        ? 'https://www.youtube.com/watch?v=XXXXXXXXXXX'
+        : 'https://example.com';
     }
 
     /** プロキシチェックボックス変更時 */
@@ -325,9 +334,12 @@
       const isPdfFolder = content.type === 'pdf_folder';
       const isWeb = content.type === 'web';
       const isPdf = content.type === 'pdf';
-      document.getElementById('edit-url-group').classList.toggle('hidden', !isWeb);
+      const isYoutube = content.type === 'youtube';
+      // URL フィールドは web と youtube で共用する
+      document.getElementById('edit-url-group').classList.toggle('hidden', !(isWeb || isYoutube));
       document.getElementById('edit-duration-group').classList.toggle('hidden', !isPdf);
       document.getElementById('edit-smb-group').classList.toggle('hidden', !isPdfFolder);
+      document.getElementById('edit-url-label').textContent = isYoutube ? 'YouTube URL' : 'URL';
 
       // 各フィールドに値をセット
       document.getElementById('edit-url').value = content.url || '';

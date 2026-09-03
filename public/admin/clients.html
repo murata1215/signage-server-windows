@@ -22,10 +22,19 @@
     <a href="clients.html" class="active">端末管理</a>
     <a href="contents.html">コンテンツ管理</a>
     <a href="schedule.html">スケジュール</a>
+    <a href="sync.html" class="nav-admin-only">マスタ連携</a>
   </div>
 
   <div class="main">
     <h2 class="page-title">端末管理</h2>
+
+    <!-- Android チャネル状況パネル -->
+    <div class="card" id="android-channel-panel" style="margin-bottom:16px; display:none;">
+      <div style="padding:12px 16px; font-size:13px; color:#555;">
+        <strong>Androidチャネル状況:</strong>
+        <span id="android-channel-status">読み込み中...</span>
+      </div>
+    </div>
 
     <div class="toolbar">
       <div></div>
@@ -42,12 +51,13 @@
               <th>Client Key</th>
               <th>拠点</th>
               <th>状態</th>
+              <th>チャネル</th>
               <th>最終通信</th>
               <th>操作</th>
             </tr>
           </thead>
           <tbody id="clients-table">
-            <tr><td colspan="7" class="loading">読み込み中...</td></tr>
+            <tr><td colspan="8" class="loading">読み込み中...</td></tr>
           </tbody>
         </table>
       </div>
@@ -75,6 +85,14 @@
             <input type="checkbox" id="form-active" checked> 有効
           </label>
         </div>
+        <div class="form-group">
+          <label>
+            <input type="checkbox" id="form-dev"> 開発機（devチャネル）
+          </label>
+          <div style="font-size:12px; color:#888; margin-top:4px;">
+            ONにすると、この端末には GitHub 最新の未検証 Android APK が自動配信されます（本番機では通常 OFF）。
+          </div>
+        </div>
         <div class="form-actions">
           <button type="submit" class="btn btn-primary">保存</button>
           <button type="button" class="btn btn-secondary" onclick="closeModal()">キャンセル</button>
@@ -93,7 +111,13 @@
       setActiveNav();
       await loadOffices();
       await loadClients();
+      await loadAndroidChannelStatus();
     })();
+
+    /** is_dev の変更が許可されているか（admin/hq のみ） */
+    function canEditChannel() {
+      return !!currentUser && (currentUser.role === 'admin' || currentUser.role === 'hq');
+    }
 
     async function loadOffices() {
       try {
@@ -107,6 +131,26 @@
       }
     }
 
+    /** 管理画面上部の Android チャネル状況パネルを表示する */
+    async function loadAndroidChannelStatus() {
+      const panel = document.getElementById('android-channel-panel');
+      const statusEl = document.getElementById('android-channel-status');
+      try {
+        const data = await api.get('/api/clients/android-channel-status');
+        const fmt = (info) => {
+          if (!info) return '未配置';
+          const d = new Date(info.updated_at);
+          const dateStr = `${String(d.getMonth() + 1).padStart(2, '0')}-${String(d.getDate()).padStart(2, '0')} ${String(d.getHours()).padStart(2, '0')}:${String(d.getMinutes()).padStart(2, '0')}`;
+          return `v${escapeHtml(String(info.version_name))} (${dateStr})`;
+        };
+        statusEl.textContent = `dev: ${fmt(data.dev)}  /  prod: ${fmt(data.prod)}`;
+        panel.style.display = '';
+      } catch (err) {
+        // 取得できなくても端末一覧の表示は継続する（パネルは非表示のまま）
+        console.error('Android チャネル状況取得エラー:', err);
+      }
+    }
+
     /** 端末一覧を取得してテーブルに表示 */
     async function loadClients() {
       try {
@@ -116,7 +160,7 @@
         offices.forEach(o => { officeMap[o.id] = o.name; });
 
         if (data.clients.length === 0) {
-          tbody.innerHTML = '<tr><td colspan="7" class="text-center">端末が登録されていません</td></tr>';
+          tbody.innerHTML = '<tr><td colspan="8" class="text-center">端末が登録されていません</td></tr>';
           return;
         }
 
@@ -124,6 +168,9 @@
           const activeBadge = client.is_active
             ? '<span class="badge badge-active">有効</span>'
             : '<span class="badge badge-inactive">無効</span>';
+          const channelBadge = client.is_dev
+            ? '<span class="badge" style="background:#ffe08a; color:#7a5b00;">dev</span>'
+            : '<span class="badge" style="background:#d4edda; color:#155724;">prod</span>';
           const officeName = officeMap[client.office_id] || '不明';
 
           return `
@@ -133,9 +180,11 @@
               <td><code style="font-size:11px;">${escapeHtml(client.client_key)}</code></td>
               <td>${escapeHtml(officeName)}</td>
               <td>${activeBadge}</td>
+              <td>${channelBadge}</td>
               <td>${timeAgo(client.last_seen_at)}</td>
               <td>
                 <button class="btn btn-secondary btn-sm" onclick='showEditModal(${JSON.stringify(client)})'>編集</button>
+                ${client.last_seen_at ? `<button class="btn btn-secondary btn-sm" onclick="unassignClient(${client.id}, '${escapeHtml(client.name)}')" title="last_seen_atをクリアして未割当に戻す">割当解除</button>` : '<span class="badge badge-offline">未割当</span>'}
                 <button class="btn btn-danger btn-sm" onclick="deleteClient(${client.id}, '${escapeHtml(client.name)}')">削除</button>
               </td>
             </tr>
@@ -153,6 +202,10 @@
       document.getElementById('form-office').value = '';
       document.getElementById('form-office').disabled = false;
       document.getElementById('form-active').checked = true;
+      const devCheckbox = document.getElementById('form-dev');
+      devCheckbox.checked = false;
+      devCheckbox.disabled = !canEditChannel();
+      devCheckbox.dataset.wasChecked = ''; // OFF -> ON 確認ダイアログ判定用
       document.getElementById('client-modal').classList.add('active');
     }
 
@@ -163,6 +216,11 @@
       document.getElementById('form-office').value = client.office_id;
       document.getElementById('form-office').disabled = true;  // 拠点は変更不可
       document.getElementById('form-active').checked = !!client.is_active;
+      const devCheckbox = document.getElementById('form-dev');
+      devCheckbox.checked = !!client.is_dev;
+      // チャネル切替は admin/hq のみ許可。branch は閲覧のみ（disabled）。
+      devCheckbox.disabled = !canEditChannel();
+      devCheckbox.dataset.wasChecked = client.is_dev ? '1' : ''; // OFF -> ON 確認ダイアログ判定用
       document.getElementById('client-modal').classList.add('active');
     }
 
@@ -173,19 +231,32 @@
     document.getElementById('client-form').addEventListener('submit', async (e) => {
       e.preventDefault();
       const editId = document.getElementById('edit-id').value;
+      const devCheckbox = document.getElementById('form-dev');
+
+      // dev チャネルを OFF -> ON に切り替える場合は確認ダイアログを表示する
+      // （本番ディスプレイに未検証 APK が自動配信されるようになるため）
+      if (canEditChannel() && devCheckbox.checked && !devCheckbox.dataset.wasChecked) {
+        const ok = confirm('この端末を dev チャネルに切り替えます。未検証のAPKが自動配信されます。よろしいですか？');
+        if (!ok) return;
+      }
 
       try {
+        // is_dev はチャネル編集権限がある場合のみ送信する（branch は現状維持のため省略）
+        const devPayload = canEditChannel() ? { is_dev: devCheckbox.checked } : {};
+
         if (editId) {
           await api.put(`/api/clients/${editId}`, {
             name: document.getElementById('form-name').value,
-            is_active: document.getElementById('form-active').checked
+            is_active: document.getElementById('form-active').checked,
+            ...devPayload
           });
           showAlert('端末を更新しました', 'success');
         } else {
           await api.post('/api/clients', {
             name: document.getElementById('form-name').value,
             office_id: parseInt(document.getElementById('form-office').value),
-            is_active: document.getElementById('form-active').checked
+            is_active: document.getElementById('form-active').checked,
+            ...devPayload
           });
           showAlert('端末を作成しました。Client Key が自動生成されました。', 'success');
         }
@@ -195,6 +266,18 @@
         showAlert(err.message, 'error');
       }
     });
+
+    /** 割当解除: last_seen_at を NULL にリセットして未割当状態に戻す */
+    async function unassignClient(clientId, name) {
+      if (!confirm(`端末「${name}」の割当を解除しますか？\n（端末は未割当に戻り、初期設定画面の一覧に表示されます）`)) return;
+      try {
+        await api.put(`/api/clients/${clientId}/unassign`);
+        showAlert('割当を解除しました', 'success');
+        await loadClients();
+      } catch (err) {
+        showAlert(err.message, 'error');
+      }
+    }
 
     async function deleteClient(clientId, name) {
       if (!confirm(`端末「${name}」を削除しますか？関連するスケジュールも削除されます。`)) return;

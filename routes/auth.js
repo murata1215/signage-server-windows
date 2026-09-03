@@ -54,8 +54,10 @@ router.post('/login', async (req, res) => {
     }
 
     // セッションにユーザー情報を保存（パスワードハッシュは含めない）
+    // セッションに company_code を含めることで、以降の全 API で会社単位のデータ絞り込みに使用する
     const sessionUser = {
       id: user.id,
+      company_code: user.company_code,
       username: user.username,
       display_name: user.display_name,
       role: user.role,

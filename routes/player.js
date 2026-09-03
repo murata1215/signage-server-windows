@@ -81,7 +81,39 @@ function authenticateClient(req, res, next) {
   next();
 }
 
-// すべてのエンドポイントに client_key 認証を適用
+// ============================================================
+// 認証不要エンドポイント（authenticateClient の前に定義）
+// ============================================================
+
+/**
+ * GET /api/player/unassigned-clients
+ * 未割当クライアント一覧を返す（認証不要）。
+ * Android 端末の初期設定画面で、未割当の端末を一覧表示して選択できるようにする。
+ *
+ * 「未割当」の定義: last_seen_at IS NULL かつ is_active = 1
+ *   - 一度もハートビートを送っていない端末 = まだどの実機にも紐づいていない
+ *   - 端末がハートビートを送り始めると自動的にリストから消える
+ *
+ * 認証なしの理由: 初期設定時はまだ client_key を持っていないため
+ * セキュリティ: 社内ネットワーク限定前提 + 未割当のみ返す
+ *
+ * レスポンス (200):
+ *   { "clients": [{ "id": 3, "name": "1F受付モニター", "client_key": "550e8400-..." }] }
+ */
+router.get('/unassigned-clients', (req, res) => {
+  try {
+    const db = req.app.locals.db;
+    const clients = db.prepare(
+      'SELECT id, name, client_key FROM clients WHERE last_seen_at IS NULL AND is_active = 1 ORDER BY id'
+    ).all();
+    res.json({ clients });
+  } catch (err) {
+    console.error('未割当クライアント一覧取得エラー:', err);
+    res.status(500).json({ error: 'サーバーエラー' });
+  }
+});
+
+// すべてのエンドポイント（上記以外）に client_key 認証を適用
 router.use(authenticateClient);
 
 /**
@@ -104,6 +136,13 @@ router.use(authenticateClient);
  *       { id, scope, content_id, name, type, file_url?, url?, pdf_page_duration?, duration_seconds, time_rules?, display_order, use_proxy, proxy_url }
  *     ]
  *   }
+ *
+ * type と duration_seconds の関係:
+ *   - 'pdf' / 'web' / 'pdf_folder' : duration_seconds が 0 の場合はスケジュールの
+ *       default_duration（既定30秒）に置き換えて配信する。time_rules の秒数も同様。
+ *   - 'youtube' : duration_seconds を 0 のまま配信する。0 は「動画の長さぶん再生」を
+ *       意味し、クライアント側で解釈する。url には YouTube の視聴 URL をそのまま入れ、
+ *       file_url は null になる。video_id の抽出はクライアント責務。
  */
 router.get('/schedule', (req, res) => {
   try {
@@ -111,15 +150,18 @@ router.get('/schedule', (req, res) => {
     const client = req.client;
     const clientKey = req.query.key;
 
-    // 全社共通スケジュールを取得
-    const globalSchedule = db.prepare(
-      "SELECT * FROM schedules WHERE scope = 'global' AND is_active = 1"
-    ).get();
+    // client.company_code で会社単位にスケジュールを絞り込む
+    const cc = client.company_code;
 
-    // 端末個別スケジュールを取得
+    // 全社共通スケジュールを取得（自社のみ）
+    const globalSchedule = db.prepare(
+      "SELECT * FROM schedules WHERE scope = 'global' AND is_active = 1 AND company_code = ?"
+    ).get(cc);
+
+    // 端末個別スケジュールを取得（自社のみ）
     const clientSchedule = db.prepare(
-      "SELECT * FROM schedules WHERE scope = 'client' AND client_id = ? AND is_active = 1"
-    ).get(client.id);
+      "SELECT * FROM schedules WHERE scope = 'client' AND client_id = ? AND is_active = 1 AND company_code = ?"
+    ).get(client.id, cc);
 
     // バージョン番号の算出: 両スケジュールのバージョンの合計
     // クライアントはこの値でキャッシュの有効性を判定する
@@ -180,8 +222,11 @@ router.get('/schedule', (req, res) => {
           content_id: item.content_id,
           name: item.name,
           type: item.type,
-          // 個別秒数が 0 より大きければそれを採用、0 ならデフォルト秒数にフォールバック
-          duration_seconds: item.duration_seconds > 0 ? item.duration_seconds : globalDefaultDuration,
+          // youtube のみ 0 をそのまま配信する（0 = 動画の長さぶん再生。クライアント側で解釈）。
+          // それ以外のタイプは従来どおり 0 → スケジュール既定秒数にフォールバック。
+          duration_seconds: item.type === 'youtube'
+            ? item.duration_seconds
+            : (item.duration_seconds > 0 ? item.duration_seconds : globalDefaultDuration),
           display_order: item.display_order,
           use_proxy: item.use_proxy === 1,
           proxy_url: item.proxy_url
@@ -190,8 +235,17 @@ router.get('/schedule', (req, res) => {
         // 時間帯別ルールがあればクライアント側での判定用に付与する
         // クライアントは再生時に server_time を基準に現在時刻を算出し、
         // time_rules に該当すればその秒数を duration_seconds の代わりに使用する
+        //
+        // youtube 以外のタイプでルールの秒数が 0 の場合は、entry.duration_seconds と
+        // 同じ扱い（= 既定秒数）になるよう配信時に丸める。0 のまま渡すとクライアントが
+        // 0 秒表示と解釈してしまうため。youtube は 0 = 動画の長さなので素通しする。
         if (timeRules.length > 0) {
-          entry.time_rules = timeRules;
+          entry.time_rules = item.type === 'youtube'
+            ? timeRules
+            : timeRules.map((r) => ({
+                ...r,
+                duration_seconds: r.duration_seconds > 0 ? r.duration_seconds : globalDefaultDuration
+              }));
         }
 
         // タイプ別のフィールド設定
@@ -212,6 +266,12 @@ router.get('/schedule', (req, res) => {
           entry.url = null;
           entry.file_url = null;
           entry.use_proxy = false;
+        } else if (item.type === 'youtube') {
+          // YouTube: 視聴 URL をそのまま配信する。
+          // video_id の抽出はクライアント側（extractYoutubeId）の責務。
+          // use_proxy / proxy_url はコンテンツ設定のまま（上部で設定済み・変更しない）。
+          entry.url = item.url;
+          entry.file_url = null;
         } else {
           // Web: url をそのまま設定
           entry.url = item.url;
@@ -251,16 +311,25 @@ router.get('/schedule', (req, res) => {
           content_id: item.content_id,
           name: item.name,
           type: item.type,
-          // 個別秒数が 0 より大きければそれを採用、0 ならデフォルト秒数にフォールバック
-          duration_seconds: item.duration_seconds > 0 ? item.duration_seconds : clientDefaultDuration,
+          // youtube のみ 0 をそのまま配信する（0 = 動画の長さぶん再生。クライアント側で解釈）。
+          // それ以外のタイプは従来どおり 0 → スケジュール既定秒数にフォールバック。
+          duration_seconds: item.type === 'youtube'
+            ? item.duration_seconds
+            : (item.duration_seconds > 0 ? item.duration_seconds : clientDefaultDuration),
           display_order: item.display_order,
           use_proxy: item.use_proxy === 1,
           proxy_url: item.proxy_url
         };
 
         // 時間帯別ルールがあればクライアント側での判定用に付与する
+        // youtube 以外はルール秒数 0 を既定秒数に丸める（global ブロックと同じ扱い）
         if (timeRules.length > 0) {
-          entry.time_rules = timeRules;
+          entry.time_rules = item.type === 'youtube'
+            ? timeRules
+            : timeRules.map((r) => ({
+                ...r,
+                duration_seconds: r.duration_seconds > 0 ? r.duration_seconds : clientDefaultDuration
+              }));
         }
 
         // タイプ別のフィールド設定
@@ -279,6 +348,10 @@ router.get('/schedule', (req, res) => {
           entry.url = null;
           entry.file_url = null;
           entry.use_proxy = false;
+        } else if (item.type === 'youtube') {
+          // YouTube: 視聴 URL をそのまま配信する（video_id 抽出はクライアント側）
+          entry.url = item.url;
+          entry.file_url = null;
         } else {
           // Web: url をそのまま設定
           entry.url = item.url;
@@ -437,26 +510,81 @@ router.get('/proxy', async (req, res) => {
 });
 
 // ============================================================
-// Android アプリ アップデート API
+// Android アプリ アップデート API（dev / prod チャネル分離）
 // ============================================================
-// uploads/android/ ディレクトリに APK ファイルと version.json を配置することで、
-// Android クライアントの自動アップデートを実現する。
+// uploads/android/ 配下を dev/prod の2チャネルに分離し、
+// clients.is_dev の値のみでどちらのチャネルを配信するかを決定する
+// （クエリパラメータでの上書きは不可）。
 //
 // ファイル配置構造:
 //   uploads/android/
-//   ├── signage-android.apk    ← APK ファイル（手動配置）
-//   └── version.json           ← バージョン情報（手動配置）
+//   ├── dev/    version.json, signage-android.apk  ← sync-android-apk.ps1 が自動更新
+//   ├── prod/   version.json, signage-android.apk  ← promote-to-prod.ps1 でのみ更新
+//   └── (直下)  version.json, signage-android.apk  ← 旧来配置（移行期のフォールバック用）
 //
 // version.json の内容例:
 //   { "version_code": 2, "version_name": "1.1", "force": false }
+//
+// 重要: check と download は必ずこの共通リゾルバ（resolveAndroidChannelDir）を
+// 通すこと。check だけ dev、download が prod（またはその逆）に解決される実装
+// ミスがあると、「新バージョンです」と告げて旧 APK を配ることになり、
+// Android 側の versionCode <= currentVersion 判定が永久に false のままになる。
+// 結果、60秒ごとに APK を DL＋インストール画面を出し続ける無限ループに陥り
+// 本番機を壊しかねないため、両エンドポイントで解決結果を絶対に一致させること。
 
-/** Android APK 関連ファイルの保存先ディレクトリ */
+/** Android APK 関連ファイルの保存先ディレクトリ（旧来配置。フォールバック用） */
 const androidDir = path.join(config.uploadDir, 'android');
+/** dev チャネルディレクトリ */
+const androidDevDir = path.join(androidDir, 'dev');
+/** prod チャネルディレクトリ */
+const androidProdDir = path.join(androidDir, 'prod');
+
+/**
+ * 指定ディレクトリに version.json と signage-android.apk が両方揃っているか判定する
+ * @param {string} dir
+ * @returns {boolean}
+ */
+function androidChannelDirReady(dir) {
+  return fs.existsSync(path.join(dir, 'version.json')) &&
+         fs.existsSync(path.join(dir, 'signage-android.apk'));
+}
+
+/**
+ * クライアントの is_dev に応じて採用する Android アップデートチャネルのディレクトリを解決する。
+ * check と download の両方が必ずこの関数を通すことで、両エンドポイントの解決結果を
+ * 一致させる（無限アップデートループ防止のための最重要ポイント）。
+ *
+ * 選択ロジック:
+ *   1. client.is_dev の値から希望チャネル（dev/prod）を決定
+ *   2. 希望チャネルのディレクトリに version.json と APK が両方揃っていればそれを採用
+ *   3. 揃っていなければ、もう一方のチャネルが揃っていればそちらにフォールバック
+ *   4. どちらも揃っていなければ、旧来の uploads/android/ 直下にフォールバック
+ *      （この場合の channel 表示は希望チャネル名をそのまま返す。無停止移行のための
+ *       暫定フォールバックであり、通常運用では到達しない想定）
+ *
+ * @param {object} client - req.client（clients テーブルの行）
+ * @returns {{ dir: string, channel: 'dev' | 'prod' }}
+ */
+function resolveAndroidChannelDir(client) {
+  const preferredChannel = client.is_dev ? 'dev' : 'prod';
+  const preferredDir = preferredChannel === 'dev' ? androidDevDir : androidProdDir;
+  const otherChannel = preferredChannel === 'dev' ? 'prod' : 'dev';
+  const otherDir = preferredChannel === 'dev' ? androidProdDir : androidDevDir;
+
+  if (androidChannelDirReady(preferredDir)) {
+    return { dir: preferredDir, channel: preferredChannel };
+  }
+  if (androidChannelDirReady(otherDir)) {
+    return { dir: otherDir, channel: otherChannel };
+  }
+  // 旧来配置へのフォールバック（無停止移行のため）
+  return { dir: androidDir, channel: preferredChannel };
+}
 
 /**
  * GET /api/player/update/check?key={client_key}
  * Android クライアントのアップデートチェック。
- * uploads/android/version.json を読み込んでバージョン情報を返す。
+ * clients.is_dev に応じて dev/prod いずれかのチャネルの version.json を読み込んで返す。
  * Android 端末は定期的に（起動30秒後 + 1時間ごと）このエンドポイントを呼び出し、
  * version_code がアプリの versionCode より大きければ APK をダウンロードしてインストールする。
  *
@@ -465,7 +593,8 @@ const androidDir = path.join(config.uploadDir, 'android');
  *     "version_code": 2,
  *     "version_name": "1.1",
  *     "url": "{BASE_PATH}/api/player/update/download?key={client_key}",
- *     "force": false
+ *     "force": false,
+ *     "channel": "dev" | "prod"
  *   }
  *
  * レスポンス (404):
@@ -473,7 +602,8 @@ const androidDir = path.join(config.uploadDir, 'android');
  */
 router.get('/update/check', (req, res) => {
   try {
-    const versionFilePath = path.join(androidDir, 'version.json');
+    const { dir, channel } = resolveAndroidChannelDir(req.client);
+    const versionFilePath = path.join(dir, 'version.json');
 
     // version.json が存在しない場合はアップデートなし
     if (!fs.existsSync(versionFilePath)) {
@@ -492,7 +622,8 @@ router.get('/update/check', (req, res) => {
       version_code: versionData.version_code,
       version_name: versionData.version_name,
       url: downloadUrl,
-      force: versionData.force || false
+      force: versionData.force || false,
+      channel
     });
   } catch (err) {
     console.error('アップデートチェックエラー:', err);
@@ -503,7 +634,8 @@ router.get('/update/check', (req, res) => {
 /**
  * GET /api/player/update/download?key={client_key}
  * Android APK ファイルをダウンロードする。
- * uploads/android/signage-android.apk をバイナリとして送信する。
+ * clients.is_dev に応じて dev/prod いずれかのチャネルの signage-android.apk を送信する。
+ * update/check と必ず同一のチャネル解決結果になる（resolveAndroidChannelDir 参照）。
  *
  * レスポンス: APK バイナリデータ (application/vnd.android.package-archive)
  *
@@ -512,7 +644,8 @@ router.get('/update/check', (req, res) => {
  */
 router.get('/update/download', (req, res) => {
   try {
-    const apkFilePath = path.join(androidDir, 'signage-android.apk');
+    const { dir } = resolveAndroidChannelDir(req.client);
+    const apkFilePath = path.join(dir, 'signage-android.apk');
 
     // APK ファイルが存在しない場合
     if (!fs.existsSync(apkFilePath)) {

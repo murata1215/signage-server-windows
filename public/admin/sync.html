@@ -1,0 +1,132 @@
+<!DOCTYPE html>
+<html lang="ja">
+<head>
+  <meta charset="UTF-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1.0">
+  <title>マスタ連携 - サイネージ管理</title>
+  <link rel="stylesheet" href="css/admin.css">
+</head>
+<body>
+  <div class="header">
+    <h1>サイネージ管理</h1>
+    <div class="header-right">
+      <span class="user-info"></span>
+      <button class="logout-btn" onclick="logout()">ログアウト</button>
+    </div>
+  </div>
+
+  <div class="nav">
+    <a href="index.html">ダッシュボード</a>
+    <a href="users.html" class="nav-admin-only">ユーザー管理</a>
+    <a href="offices.html" class="nav-admin-only">拠点管理</a>
+    <a href="clients.html">端末管理</a>
+    <a href="contents.html">コンテンツ管理</a>
+    <a href="schedule.html">スケジュール</a>
+    <a href="sync.html" class="nav-admin-only active">マスタ連携</a>
+  </div>
+
+  <div class="main">
+    <h2 class="page-title">マスタ連携（MEBIUS）</h2>
+
+    <div class="card">
+      <div class="card-title">MEBIUS Oracle DB 同期</div>
+      <p style="color: #6b7280; margin: 0 0 16px 0;">
+        MEBIUS の部門マスタ・社員マスタから拠点（offices）とユーザー（users）を同期します。<br>
+        対象会社コード: <strong>05, 30</strong>
+      </p>
+
+      <div style="margin-bottom: 16px;">
+        <strong>同期内容:</strong>
+        <ul style="margin: 8px 0; padding-left: 20px; color: #374151;">
+          <li>部門マスタ → 拠点（offices）: 部門コード・部門短縮名・本部区分</li>
+          <li>社員マスタ → ユーザー（users）: 社員コード・社員名・部門</li>
+          <li>ユーザー名 = 会社コード + 社員コード（例: 30097010）</li>
+          <li>初期パスワード = ユーザー名と同じ</li>
+          <li>admin / hq ロールのユーザーは上書きしません</li>
+        </ul>
+      </div>
+
+      <button id="sync-btn" class="btn btn-primary" onclick="runSync()" style="min-width: 200px;">
+        同期を実行
+      </button>
+
+      <!-- 同期中のローディング表示 -->
+      <div id="sync-loading" class="hidden" style="margin-top: 16px; color: #6b7280;">
+        <span>同期中... しばらくお待ちください</span>
+      </div>
+
+      <!-- 同期結果表示 -->
+      <div id="sync-result" class="hidden" style="margin-top: 16px;">
+        <div class="card" style="background: #f0fdf4; border-left: 4px solid #22c55e; padding: 16px;">
+          <div id="result-content"></div>
+        </div>
+      </div>
+
+      <!-- エラー表示 -->
+      <div id="sync-error" class="hidden" style="margin-top: 16px;">
+        <div class="card" style="background: #fef2f2; border-left: 4px solid #ef4444; padding: 16px;">
+          <div id="error-content" style="color: #991b1b;"></div>
+        </div>
+      </div>
+    </div>
+  </div>
+
+  <script src="js/api.js"></script>
+  <script src="js/auth.js"></script>
+  <script>
+    (async () => {
+      await checkAuth();
+      setActiveNav();
+    })();
+
+    /**
+     * MEBIUS マスタ同期を実行する
+     */
+    async function runSync() {
+      const btn = document.getElementById('sync-btn');
+      const loading = document.getElementById('sync-loading');
+      const resultDiv = document.getElementById('sync-result');
+      const errorDiv = document.getElementById('sync-error');
+
+      // UI 初期化
+      btn.disabled = true;
+      btn.textContent = '同期中...';
+      loading.classList.remove('hidden');
+      resultDiv.classList.add('hidden');
+      errorDiv.classList.add('hidden');
+
+      try {
+        const data = await api.post('/api/sync/mebius');
+
+        // 結果表示
+        const html = `
+          <p style="margin: 0 0 8px 0; font-weight: bold; color: #166534;">同期完了（${data.elapsed_seconds}秒）</p>
+          <table style="width: 100%; border-collapse: collapse;">
+            <tr style="border-bottom: 1px solid #bbf7d0;">
+              <td style="padding: 4px 8px;"><strong>拠点（offices）</strong></td>
+              <td style="padding: 4px 8px;">取得: ${data.offices.total}件</td>
+              <td style="padding: 4px 8px;">新規: ${data.offices.inserted}件</td>
+              <td style="padding: 4px 8px;">更新: ${data.offices.updated}件</td>
+            </tr>
+            <tr>
+              <td style="padding: 4px 8px;"><strong>ユーザー（users）</strong></td>
+              <td style="padding: 4px 8px;">取得: ${data.users.total}件</td>
+              <td style="padding: 4px 8px;">新規: ${data.users.inserted}件</td>
+              <td style="padding: 4px 8px;">更新: ${data.users.updated}件 / スキップ: ${data.users.skipped}件</td>
+            </tr>
+          </table>
+        `;
+        document.getElementById('result-content').innerHTML = html;
+        resultDiv.classList.remove('hidden');
+      } catch (err) {
+        document.getElementById('error-content').textContent = err.message;
+        errorDiv.classList.remove('hidden');
+      } finally {
+        btn.disabled = false;
+        btn.textContent = '同期を実行';
+        loading.classList.add('hidden');
+      }
+    }
+  </script>
+</body>
+</html>

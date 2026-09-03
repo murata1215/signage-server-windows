@@ -128,6 +128,10 @@ app.use(`${BASE_PATH}/api/schedules`, schedulesRoutes);
 const playerRoutes = require('./routes/player');
 app.use(`${BASE_PATH}/api/player`, playerRoutes);
 
+/** マスタ連携 API: MEBIUS Oracle DB からの同期（admin のみ） */
+const syncRoutes = require('./routes/sync');
+app.use(`${BASE_PATH}/api/sync`, syncRoutes);
+
 /**
  * スクリーンショット配信 API（管理画面用）
  * GET {BASE_PATH}/api/screenshots/:clientId

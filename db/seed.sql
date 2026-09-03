@@ -10,11 +10,12 @@
 -- ユーザー名: admin
 -- パスワード: admin（初回ログイン後に変更を推奨）
 -- ロール: admin（全権限）
+-- company_code: '30'（デフォルト会社）
 -- ※ password_hash はプレースホルダ。init.js で bcrypt ハッシュに置き換えられる
-INSERT OR IGNORE INTO users (username, password_hash, display_name, role)
-VALUES ('admin', '__BCRYPT_HASH_PLACEHOLDER__', 'システム管理者', 'admin');
+INSERT OR IGNORE INTO users (company_code, username, password_hash, display_name, role)
+VALUES ('30', 'admin', '__BCRYPT_HASH_PLACEHOLDER__', 'システム管理者', 'admin');
 
 -- 全社共通スケジュールの初期レコード
--- scope='global' のスケジュールは1件のみ存在する
-INSERT OR IGNORE INTO schedules (scope, client_id, play_start_time, play_end_time, is_active, version)
-VALUES ('global', NULL, '07:00', '20:00', 1, 1);
+-- scope='global' のスケジュールは会社ごとに1件存在する
+INSERT OR IGNORE INTO schedules (company_code, scope, client_id, play_start_time, play_end_time, is_active, version)
+VALUES ('30', 'global', NULL, '07:00', '20:00', 1, 1);

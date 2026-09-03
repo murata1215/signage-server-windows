@@ -8,3 +8,6 @@ uploads/
 .devrelay-files/
 doc/signage-server/
 doc/signage-server-new/
+db/backups/
+scripts/*.log
+.devrelay-output-history/

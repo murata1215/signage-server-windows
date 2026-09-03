@@ -1,50 +1,77 @@
 /**
  * @file routes/clients.js
  * @description 端末管理 API ルーター。
- * クライアント端末（サイネージディスプレイ）の CRUD 操作を提供する。
+ * 全クエリは req.session.user.company_code で会社単位にフィルタリングされる。
  *
  * RBAC:
- *   admin/hq: 全拠点の端末を管理可能
+ *   admin/hq: 自社全拠点の端末を管理可能
  *   branch: 自拠点の端末のみ管理可能
- *
- * エンドポイント:
- *   GET    /api/clients      - 端末一覧
- *   POST   /api/clients      - 端末新規作成
- *   PUT    /api/clients/:id  - 端末更新
- *   DELETE /api/clients/:id  - 端末削除
  */
 
 const express = require('express');
 const crypto = require('crypto');
+const fs = require('fs');
+const path = require('path');
+const config = require('../config');
 const { requireAuth } = require('../middleware/auth');
 
 const router = express.Router();
-
-// すべてのエンドポイントに認証を適用
 router.use(requireAuth);
 
 /**
- * GET /api/clients
- * 端末一覧を取得する。
- * branch ユーザーは自拠点の端末のみ取得可能。
- *
- * レスポンス (200):
- *   { "clients": [{ id, name, client_key, office_id, is_active, last_seen_at, created_at }] }
+ * 指定チャネルディレクトリ（dev/prod）の version.json を読み込み、
+ * バージョン情報 + ファイル最終更新日時を返す。存在しない場合は null。
+ * @param {string} dir
+ * @returns {{ version_code: number, version_name: string, updated_at: string } | null}
  */
+function readAndroidChannelInfo(dir) {
+  const versionFile = path.join(dir, 'version.json');
+  if (!fs.existsSync(versionFile)) return null;
+  try {
+    const data = JSON.parse(fs.readFileSync(versionFile, 'utf-8'));
+    const stat = fs.statSync(versionFile);
+    return {
+      version_code: data.version_code,
+      version_name: data.version_name,
+      updated_at: stat.mtime.toISOString()
+    };
+  } catch (e) {
+    return null;
+  }
+}
+
+/**
+ * GET /api/clients/android-channel-status
+ * 管理画面上部の「Androidチャネル状況」パネル用データ。
+ * dev/prod それぞれの version.json の内容と最終更新日時を返す。
+ */
+router.get('/android-channel-status', (req, res) => {
+  try {
+    const androidDir = path.join(config.uploadDir, 'android');
+    res.json({
+      dev: readAndroidChannelInfo(path.join(androidDir, 'dev')),
+      prod: readAndroidChannelInfo(path.join(androidDir, 'prod'))
+    });
+  } catch (err) {
+    console.error('Android チャネル状況取得エラー:', err);
+    res.status(500).json({ error: 'サーバーエラー' });
+  }
+});
+
+/** GET /api/clients — 端末一覧（自社のみ） */
 router.get('/', (req, res) => {
   try {
     const db = req.app.locals.db;
     const user = req.session.user;
+    const cc = user.company_code;
 
     let clients;
     if (user.role === 'branch') {
-      // branch ユーザーは自拠点の端末のみ取得
       clients = db.prepare(
-        'SELECT * FROM clients WHERE office_id = ? ORDER BY id'
-      ).all(user.office_id);
+        'SELECT * FROM clients WHERE office_id = ? AND company_code = ? ORDER BY id'
+      ).all(user.office_id, cc);
     } else {
-      // admin/hq は全端末を取得
-      clients = db.prepare('SELECT * FROM clients ORDER BY id').all();
+      clients = db.prepare('SELECT * FROM clients WHERE company_code = ? ORDER BY id').all(cc);
     }
 
     res.json({ clients });
@@ -54,50 +81,42 @@ router.get('/', (req, res) => {
   }
 });
 
-/**
- * POST /api/clients
- * 新しい端末を作成する。client_key は UUID で自動生成される。
- * branch ユーザーは自拠点の端末のみ作成可能。
- *
- * リクエストボディ:
- *   { name, office_id, is_active? }
- *
- * レスポンス (201):
- *   { "client": { id, name, client_key, office_id, is_active, last_seen_at, created_at } }
- */
+/** POST /api/clients — 端末新規作成（自社に追加） */
 router.post('/', (req, res) => {
   try {
-    const { name, office_id, is_active } = req.body;
+    const { name, office_id, is_active, is_dev } = req.body;
     const user = req.session.user;
+    const cc = user.company_code;
 
-    // 入力値バリデーション
-    if (!name || !office_id) {
-      return res.status(400).json({ error: 'name と office_id は必須です' });
+    if (!name) {
+      return res.status(400).json({ error: 'name は必須です' });
     }
-
-    // branch ユーザーは自拠点の端末のみ作成可能
-    if (user.role === 'branch' && parseInt(office_id) !== user.office_id) {
+    if (office_id && user.role === 'branch' && parseInt(office_id) !== user.office_id) {
       return res.status(403).json({ error: '自拠点以外の端末は作成できません' });
+    }
+    // is_dev（Android アップデートチャネル）の変更は admin/hq ロール限定。
+    // branch ロールが is_dev を指定してきても無視する（本番機への誤配信防止）。
+    if (is_dev !== undefined && user.role === 'branch') {
+      return res.status(403).json({ error: 'チャネル設定は admin/hq のみ変更できます' });
     }
 
     const db = req.app.locals.db;
 
-    // office_id の存在チェック
-    const office = db.prepare('SELECT id FROM offices WHERE id = ?').get(office_id);
-    if (!office) {
-      return res.status(400).json({ error: '指定された拠点が存在しません' });
+    // office_id が指定された場合のみ存在チェック
+    if (office_id) {
+      const office = db.prepare('SELECT id FROM offices WHERE id = ? AND company_code = ?').get(office_id, cc);
+      if (!office) {
+        return res.status(400).json({ error: '指定された拠点が存在しません' });
+      }
     }
 
-    // UUID を自動生成（client_key として使用）
     const clientKey = crypto.randomUUID();
-
-    // 端末を挿入
     const activeFlag = is_active !== undefined ? (is_active ? 1 : 0) : 1;
+    const devFlag = is_dev !== undefined ? (is_dev ? 1 : 0) : 0;
     const result = db.prepare(
-      'INSERT INTO clients (name, client_key, office_id, is_active) VALUES (?, ?, ?, ?)'
-    ).run(name, clientKey, office_id, activeFlag);
+      'INSERT INTO clients (company_code, name, client_key, office_id, is_active, is_dev) VALUES (?, ?, ?, ?, ?, ?)'
+    ).run(cc, name, clientKey, office_id || null, activeFlag, devFlag);
 
-    // 作成した端末を取得して返す
     const client = db.prepare('SELECT * FROM clients WHERE id = ?').get(result.lastInsertRowid);
     res.status(201).json({ client });
   } catch (err) {
@@ -106,45 +125,33 @@ router.post('/', (req, res) => {
   }
 });
 
-/**
- * PUT /api/clients/:id
- * 端末情報を更新する。client_key は変更不可。
- * branch ユーザーは自拠点の端末のみ更新可能。
- *
- * リクエストボディ:
- *   { name?, is_active? }
- *
- * レスポンス (200):
- *   { "client": { id, name, client_key, office_id, is_active, last_seen_at, created_at } }
- */
+/** PUT /api/clients/:id — 端末更新（自社のみ） */
 router.put('/:id', (req, res) => {
   try {
     const { id } = req.params;
-    const { name, is_active } = req.body;
+    const { name, is_active, is_dev } = req.body;
     const user = req.session.user;
-
+    const cc = user.company_code;
     const db = req.app.locals.db;
 
-    // 対象端末が存在するか確認
-    const existing = db.prepare('SELECT * FROM clients WHERE id = ?').get(id);
+    const existing = db.prepare('SELECT * FROM clients WHERE id = ? AND company_code = ?').get(id, cc);
     if (!existing) {
       return res.status(404).json({ error: '端末が見つかりません' });
     }
-
-    // branch ユーザーは自拠点の端末のみ更新可能
     if (user.role === 'branch' && existing.office_id !== user.office_id) {
       return res.status(403).json({ error: '自拠点以外の端末は更新できません' });
     }
+    // is_dev（Android アップデートチャネル）の変更は admin/hq ロール限定。
+    // branch ユーザーの誤操作で本番ディスプレイに未検証コードが飛ぶことを防ぐ。
+    if (is_dev !== undefined && user.role === 'branch') {
+      return res.status(403).json({ error: 'チャネル設定は admin/hq のみ変更できます' });
+    }
 
-    // 更新する値を組み立て
     const newName = name || existing.name;
     const newActive = is_active !== undefined ? (is_active ? 1 : 0) : existing.is_active;
+    const newDev = is_dev !== undefined ? (is_dev ? 1 : 0) : existing.is_dev;
 
-    db.prepare(
-      'UPDATE clients SET name = ?, is_active = ? WHERE id = ?'
-    ).run(newName, newActive, id);
-
-    // 更新後の端末を返す
+    db.prepare('UPDATE clients SET name = ?, is_active = ?, is_dev = ? WHERE id = ? AND company_code = ?').run(newName, newActive, newDev, id, cc);
     const client = db.prepare('SELECT * FROM clients WHERE id = ?').get(id);
     res.json({ client });
   } catch (err) {
@@ -153,36 +160,48 @@ router.put('/:id', (req, res) => {
   }
 });
 
-/**
- * DELETE /api/clients/:id
- * 端末を削除する。関連するスケジュールも CASCADE で削除される。
- * branch ユーザーは自拠点の端末のみ削除可能。
- *
- * レスポンス (200):
- *   { "status": "ok" }
- */
+/** DELETE /api/clients/:id — 端末削除（自社のみ） */
 router.delete('/:id', (req, res) => {
   try {
     const { id } = req.params;
     const user = req.session.user;
-
+    const cc = user.company_code;
     const db = req.app.locals.db;
 
-    // 対象端末が存在するか確認
-    const existing = db.prepare('SELECT * FROM clients WHERE id = ?').get(id);
+    const existing = db.prepare('SELECT * FROM clients WHERE id = ? AND company_code = ?').get(id, cc);
     if (!existing) {
       return res.status(404).json({ error: '端末が見つかりません' });
     }
-
-    // branch ユーザーは自拠点の端末のみ削除可能
     if (user.role === 'branch' && existing.office_id !== user.office_id) {
       return res.status(403).json({ error: '自拠点以外の端末は削除できません' });
     }
 
-    db.prepare('DELETE FROM clients WHERE id = ?').run(id);
+    db.prepare('DELETE FROM clients WHERE id = ? AND company_code = ?').run(id, cc);
     res.json({ status: 'ok' });
   } catch (err) {
     console.error('端末削除エラー:', err);
+    res.status(500).json({ error: 'サーバーエラー' });
+  }
+});
+
+/** PUT /api/clients/:id/unassign — 割当解除（last_seen_at を NULL にリセット） */
+router.put('/:id/unassign', (req, res) => {
+  try {
+    const { id } = req.params;
+    const cc = req.session.user.company_code;
+    const db = req.app.locals.db;
+
+    const existing = db.prepare('SELECT * FROM clients WHERE id = ? AND company_code = ?').get(id, cc);
+    if (!existing) {
+      return res.status(404).json({ error: '端末が見つかりません' });
+    }
+
+    // last_seen_at を NULL にリセット → 未割当状態に戻す
+    db.prepare('UPDATE clients SET last_seen_at = NULL WHERE id = ? AND company_code = ?').run(id, cc);
+    const client = db.prepare('SELECT * FROM clients WHERE id = ?').get(id);
+    res.json({ status: 'ok', client });
+  } catch (err) {
+    console.error('割当解除エラー:', err);
     res.status(500).json({ error: 'サーバーエラー' });
   }
 });

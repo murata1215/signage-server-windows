@@ -6,7 +6,7 @@
 
 | 項目 | 技術 |
 |------|------|
-| ランタイム | Node.js 20+ |
+| ランタイム | Node.js 24 |
 | フレームワーク | Express.js 4.x |
 | データベース | SQLite3（better-sqlite3、WAL モード） |
 | 認証 | express-session + bcrypt |
@@ -18,7 +18,7 @@
 
 ## 前提条件
 
-- Node.js v20 以上
+- Node.js 24
 - PM2（`npm install -g pm2`）
 - Visual Studio Build Tools（better-sqlite3 のネイティブビルドに必要）
 
@@ -88,12 +88,33 @@ https://service.internal.atg.co.jp/tsinternal/signage-server-windows/admin/
 | `web` | Web URL 表示 |
 | `pdf` | PDF ファイル表示（サーバーにアップロード） |
 | `pdf_folder` | SMB 共有フォルダ内の PDF をローテーション表示（Android 端末のみ） |
+| `youtube` | YouTube 動画埋め込み表示（視聴URLを登録。0秒指定で動画の長さ分自動再生） |
 
-## Android APK 自動更新
+スケジュール上の各コンテンツには表示期間（`valid_from` / `valid_to`）を設定でき、
+期間外は自動的に配信対象から除外される。
 
-- `uploads/android/` に APK + version.json を配置
-- `scripts/sync-android-apk.ps1` が GitHub から 15 分間隔で自動同期（タスクスケジューラ）
+## マルチテナント対応
+
+全データは `company_code`（2桁の会社コード）でテナント分離されている。管理ユーザーは
+自身の `company_code` に属するデータのみ操作可能（admin を除く）。
+
+## MEBIUS Oracle DB 連携（マスタ自動同期）
+
+管理画面（`/admin/sync.html`）から MEBIUS（社内基幹システム）の Oracle DB に接続し、
+部門マスタ・社員マスタを `offices` / `users` テーブルへ同期できる（admin 限定、
+`POST /api/sync/mebius`）。接続情報は環境変数 `MEBIUS_ORACLE_*` で設定する
+（`oracledb` の Thin モードを使用するため Oracle Client のインストールは不要）。
+
+## Android APK 自動更新（dev/prod チャネル分離）
+
+- `uploads/android/{dev,prod,backup}/` の2チャネル構成。`clients.is_dev` フラグで
+  端末ごとに配信チャネルを切り替える（開発機は dev、本番機は prod）
+- `scripts/sync-android-apk.ps1` が GitHub から 15 分間隔で `dev/` に自動同期（タスクスケジューラ）
+- `scripts/promote-to-prod.ps1`（またはデスクトップの「本番反映」ショートカット）で
+  dev → prod へ手動反映。反映前に旧 prod を `backup/` へ自動退避
+- `scripts/rollback-prod.ps1` で `backup/` から直前の版数に復元可能
 - Player API: `GET /api/player/update/check` + `GET /api/player/update/download`
+  （レスポンスに配信元チャネル `channel: "dev"|"prod"` を含む）
 
 ## ディレクトリ構造
 
@@ -104,25 +125,28 @@ ecosystem.config.js    — PM2 設定
 web.config             — IIS ARR リバースプロキシ設定
 lib/
   crypto.js            — AES-256-CBC 暗号化/復号
+  oracle.js            — MEBIUS Oracle DB 接続・マスタ取得ユーティリティ
 db/
   schema.sql           — テーブル定義（7 テーブル）
   seed.sql             — 初期データ
   init.js              — DB 初期化 + マイグレーション
   database.sqlite      — SQLite DB ファイル（.gitignore 対象）
+  backups/             — VACUUM INTO によるスナップショット（.gitignore 対象）
 routes/
   auth.js              — ログイン・ログアウト
   users.js             — ユーザー CRUD（admin のみ）
   offices.js           — 拠点 CRUD（admin のみ）
-  clients.js           — 端末 CRUD（RBAC 付き）
-  contents.js          — コンテンツ CRUD（PDF / Web / PDFフォルダ）
+  clients.js           — 端末 CRUD（RBAC 付き、Android dev/prod チャネル設定含む）
+  contents.js          — コンテンツ CRUD（PDF / Web / PDFフォルダ / YouTube）
   schedules.js         — スケジュール管理
   player.js            — Player API（スケジュール・コンテンツ・ハートビート・APK更新）
+  sync.js              — MEBIUS Oracle DB マスタ同期（admin のみ）
 middleware/
   auth.js              — セッション認証
   rbac.js              — ロールベースアクセス制御
-public/admin/          — 管理画面 HTML/CSS/JS
-uploads/               — PDF・スクリーンショット・Android APK 保存先
-scripts/               — セットアップ・APK同期スクリプト
+public/admin/          — 管理画面 HTML/CSS/JS（sync.html: Oracle同期画面）
+uploads/               — PDF・スクリーンショット・Android APK 保存先（android/{dev,prod,backup}）
+scripts/               — セットアップ・APK同期・本番反映（promote-to-prod）・ロールバックスクリプト
 ```
 
 ## 環境変数
@@ -134,6 +158,11 @@ scripts/               — セットアップ・APK同期スクリプト
 | NODE_ENV | development | 実行環境 |
 | SESSION_SECRET | (内蔵値) | セッション暗号化キー（本番では必ず変更） |
 | SIGNAGE_ENCRYPTION_KEY | (内蔵値) | SMB パスワード暗号化キー（AES-256-CBC） |
+| MEBIUS_ORACLE_HOST | 10.214.8.8 | MEBIUS Oracle DB ホスト |
+| MEBIUS_ORACLE_PORT | 1521 | MEBIUS Oracle DB ポート |
+| MEBIUS_ORACLE_SERVICE | MEBIUSPDB | MEBIUS Oracle DB サービス名 |
+| MEBIUS_ORACLE_USER | mebius | MEBIUS Oracle DB 接続ユーザー |
+| MEBIUS_ORACLE_PASSWORD | （デフォルトなし・必須） | MEBIUS Oracle DB 接続パスワード。未設定時は Oracle 同期機能が使用不可 |
 
 ## Git リポジトリ
 

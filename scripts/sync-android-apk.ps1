@@ -2,11 +2,16 @@
 # sync-android-apk.ps1
 # ============================================================
 # GitHub repository kara Android APK to version.json wo
-# downloads shite uploads/android/ ni haichi suru script.
+# downloads shite uploads/android/dev/ ni haichi suru script.
+#
+# dev/prod channel bunri (2026-09 tsuika):
+#   Kono script wa dev/ channel no mi wo koushin suru.
+#   prod/ ni wa isshin sawaranai - prod/ no koushin wa
+#   promote-to-prod.ps1 (desktop no "hon-ban hanei" batch) de nomi okonau.
 #
 # Usage:
 #   Manual: powershell -ExecutionPolicy Bypass -File scripts\sync-android-apk.ps1
-#   Task Scheduler: 15min interval recommended
+#   Task Scheduler: 5min interval (08:00-23:00), task name "サイネージAndroidAPKの更新"
 #
 # Task Scheduler registration:
 #   schtasks /create /tn "SignageAndroidAPKSync" /tr "powershell -ExecutionPolicy Bypass -File D:\tsinternal\signage-server-windows\scripts\sync-android-apk.ps1" /sc minute /mo 15 /ru SYSTEM
@@ -19,7 +24,7 @@ $APK_URL = "$GITHUB_BASE/signage-android-debug.apk"
 
 $SCRIPT_DIR = Split-Path -Parent $MyInvocation.MyCommand.Path
 $PROJECT_DIR = Split-Path -Parent $SCRIPT_DIR
-$ANDROID_DIR = Join-Path $PROJECT_DIR "uploads\android"
+$ANDROID_DIR = Join-Path $PROJECT_DIR "uploads\android\dev"
 $LOCAL_VERSION_FILE = Join-Path $ANDROID_DIR "version.json"
 $LOCAL_APK_FILE = Join-Path $ANDROID_DIR "signage-android.apk"
 
