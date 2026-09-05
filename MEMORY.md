@@ -2,6 +2,95 @@
 
 ## Recent Changes
 
+### 2026-09-05: お客様環境移行 Phase A — 環境依存値の外部化 + MEBIUS社員マスタ連携の汎用化
+
+v1.95本番反映（プロキシ問題の解消）を受けて、当初の目的である「別サーバー・別URL・
+別会社コードのお客様環境でこのサーバーを動かす」ための環境依存値の外部化に着手・完了。
+現行サーバー（本番稼働中）はこの変更の前後で**挙動が変わらないこと**を確認しながら実施。
+
+**ユーザー要件（実装前確認）:**
+1. MEBIUS Oracle社員マスタ連携は「使う」。ただしSELECT条件を変えたいので、
+   接続情報・対象会社コード・SQLをサーバー上の設定ファイルに外出しして、
+   他のお客様でも使い回せるようにする
+2. Android APK OTA配信元は現行のGitHubのままでよい（お客様も同一バージョンを利用）
+3. 暗号化鍵のローテーションは希望なし → 今回は一切変更しない
+4. お客様の会社コードは `05`
+
+**実装内容:**
+- **dotenv導入**: `server.js`の`config.js` require**より前**に`dotenv.config()`を追加。
+  `.env`は`.gitignore`済み（新規追加）。`.env.example`を新設し全環境変数を記載
+- **`config.js`のfail-fast化**: `NODE_ENV=production`かつ`SESSION_SECRET`が未設定/デフォルト値
+  (`change-this-in-production`)のままだと`throw`して起動停止。`SIGNAGE_ENCRYPTION_KEY`は
+  **Androidクライアントと鍵を共有しており単独変更するとSMBパスワード復号・Android側の復号が
+  壊れるため、フォールバックは維持したまま警告ログのみ**に変更（意図的にfail-fastにしていない）
+- **MEBIUS社員マスタ連携の汎用化（今回の主目的）**: `config/sync.json`
+  （`config/sync.example.json`がテンプレート、gitignore対象）に接続情報・対象会社コード・
+  部門/社員SELECT SQLを外出し。パスワードのみ`.env`の`MEBIUS_ORACLE_PASSWORD`から読む
+  （接続情報ファイルとは分離）。`:companyCodes`プレースホルダは会社コード件数に応じて
+  `:cc1,:cc2,...`に自動展開（従来の2件固定を解消）。SELECT列順のみ固定契約
+  （`lib/oracle.js`が`row[0]..row[3]`位置読み取りのため）とし、WHERE条件・テーブル名は
+  お客様ごとに自由に変更可能に。`config/sync.json`が無い場合は`config.oracle.enabled=false`
+  となり、`server.js`が`routes/sync.js`自体をマウントしない
+- **oracledbの依存除去**: `lib/oracle.js`の`require('oracledb')`をトップレベルから
+  `getConnection()`内の遅延requireに変更。`package.json`で`oracledb`を
+  `dependencies`→`optionalDependencies`へ移動。これにより**oracledbがインストールされない
+  環境でもサーバー起動が失敗しない**（従来は`server.js`→`routes/sync.js`→`lib/oracle.js`の
+  無条件require連鎖で必須依存になっていた）
+- **`POST /api/sync/test`エンドポイント追加**: DBに書き込まず部門・社員それぞれの件数と
+  先頭1件を返す接続確認用（`config/sync.json`のSQL変更時の切り分け用）
+- **デプロイ成果物のテンプレート化**: `web.config.template`新設（`{{BASE_PATH}}`/`{{PORT}}`、
+  稼働中の`web.config`自体は無変更）、`ecosystem.config.js`の`env.BASE_PATH`直書きを削除し
+  `.env`に一本化、`scripts/sync-android-apk.bat`のログ出力先を`%~dp0`基点に変更（絶対パス排除）、
+  `scripts/sync-android-apk.ps1`に`ANDROID_APK_SOURCE_URL`環境変数による配信元上書きを追加
+  （未設定時は既定のGitHub URLを継続使用）
+- `public/admin/sync.html`の「対象会社コード: 05, 30」ハードコード表示を撤去
+- `CLAUDE.md`の環境変数表を`.env`前提に更新
+
+**現行環境への適用（本番影響ゼロを確認しながら実施）:**
+- `.env`作成: `SESSION_SECRET`は新しい強い値に変更（既存セッションは失効するのみ、実害なし）、
+  `SIGNAGE_ENCRYPTION_KEY`は**空のまま**（内蔵デフォルト鍵を継続使用）、`BASE_PATH`・
+  `SIGNAGE_DEFAULT_COMPANY_CODE=30`は現行値を維持、`MEBIUS_ORACLE_PASSWORD`は
+  従来から未設定のため空のまま（Oracle同期は従来通り接続不可の状態を維持、退行なし）
+- `config/sync.json`作成: 現行の`config.js`ハードコード値（host=10.214.8.8, service=MEBIUSPDB,
+  user=mebius, companyCodes=['05','30']）と等価なSQLを記述し、既存の同期ロジックと完全に
+  同一の設定を再現
+- 検証項目と結果（すべてPASS）:
+  1. `node -e "require('dotenv').config(); require('./config')"` — fail-fast誤爆なし、
+     `oracle.enabled=true`（config/sync.json検出）を確認
+  2. `pm2 restart signage-server --update-env` → ログで「マスタ連携API: 有効
+     （config/sync.jsonを検出）」「ベースパス: /tsinternal/signage-server-windows」
+     「環境: production」を確認。エラーログは想定内の警告のみ
+  3. `GET /api/player/update/check`が200を返し`version_code:95, channel:"prod"`を維持
+     （PM2再起動前後で非回帰）
+  4. **SMBコンテンツ（id=28/29）のパスワードが引き続き正しく復号できることを確認**
+     （鍵を変更していないことの実地証明・最重要項目）
+  5. `node_modules/oracledb`と`config/sync.json`を一時退避した状態で`node server.js`を実行し、
+     「マスタ連携API: 無効」ログの後`app.listen()`まで到達することを確認
+     （oracledb不在の環境でも起動できることの証明。テスト後は両ファイルとも復元済み）
+- `.devrelay-output/customer-deployment-guide.md`にお客様環境向けデプロイ手順書を作成
+  （`.env`/`config/sync.json`の作り方、`web.config.template`展開、DB初期化、Android端末設定、
+  動作確認チェックリストまで）
+
+**変更ファイル:** `package.json`（dotenv追加、oracledbをoptionalへ）/ `server.js`（dotenv読込、
+sync route条件マウント）/ `config.js`（fail-fast、Oracle設定のconfig/sync.json化）/
+`lib/oracle.js`（SQL外出し、oracledb遅延require、company_codes可変展開）/ `routes/sync.js`
+（`/test`追加）/ `ecosystem.config.js`（BASE_PATH直書き削除）/ `public/admin/sync.html`/
+`scripts/sync-android-apk.bat`・`.ps1`/ `.gitignore`/ `CLAUDE.md`
+**新規:** `.env.example` / `web.config.template` / `config/sync.example.json`
+**新規・非コミット:** `.env` / `config/sync.json`
+**触っていない:** `web.config`（稼働中）、`lib/crypto.js`の鍵そのもの、`db/seed.sql`・
+`db/init.js`、`routes/`の業務ロジック、Android側
+
+**次回セッションで引き継ぐべき残作業:**
+1. お客様の実際のMEBIUS Oracle接続情報（ホスト・サービス名・ユーザー・パスワード・
+   実際のSELECT SQL）が判明したら`config/sync.json`を作成し、`POST /api/sync/test`で
+   接続確認してから本同期を実行する
+2. お客様環境の実サーバーへ本リポジトリをデプロイする際は
+   `.devrelay-output/customer-deployment-guide.md`の手順に従う
+3. お客様会社コード`05`でのDB初期化（`npm run db:init`〜初期admin作成）は
+   お客様サーバー側で別途実施が必要（現行サーバーのDBはそのまま、company_code='30'を維持）
+4. 暗号化鍵のローテーションは希望が出た場合のみ着手（Android側の対応とセットになる）
+
 ### 2026-09-05: v1.92リグレッション根本原因の確定・修正（clearProxyOverride()はdirect強制ではない）→ v1.95 本番反映完了
 
 v1.94配信後、ユーザーから「YouTubeは直った。しかし`*.internal.tisaweb.or.jp`のコンテンツ

@@ -1,0 +1,32 @@
+{
+  "_comment": [
+    "MEBIUS Oracle 社員マスタ・部門マスタ連携の設定テンプレート。",
+    "このファイルをコピーして config/sync.json を作成する（config/sync.json は .gitignore 対象）。",
+    "  cp config/sync.example.json config/sync.json",
+    "",
+    "パスワードはこのファイルには書かない。.env の MEBIUS_ORACLE_PASSWORD から読み込む。",
+    "",
+    "queries.departments / queries.employees の SELECT 列順は固定契約（lib/oracle.js が",
+    "row[0]..row[3] の位置で読み取るため）。WHERE 条件・テーブル名・スキーマは自由に変更してよいが、",
+    "SELECT する列の並び順だけは必ず守ること。",
+    "  departments: 1列目=会社コード, 2列目=部門コード, 3列目=部門名, 4列目=本部区分",
+    "  employees:   1列目=会社コード, 2列目=社員コード, 3列目=氏名,     4列目=部門コード",
+    "",
+    "SQL 内の :companyCodes は companyCodes 配列の件数に応じて :cc1, :cc2, ... に自動展開される。",
+    "companyCodes には対象の会社コードを1件以上指定する。"
+  ],
+
+  "connection": {
+    "host": "10.214.8.8",
+    "port": 1521,
+    "service": "MEBIUSPDB",
+    "user": "mebius"
+  },
+
+  "companyCodes": ["05"],
+
+  "queries": {
+    "departments": "SELECT 会社コード, 部門コード, 部門短縮名, 本部区分 FROM mb_m_部門 WHERE 会社コード IN (:companyCodes) ORDER BY 会社コード, 部門コード",
+    "employees": "SELECT 会社コード, 社員コード, 社員名, 部門コード FROM mb_m_社員 WHERE 退職日 = ' ' AND 会社コード IN (:companyCodes)"
+  }
+}

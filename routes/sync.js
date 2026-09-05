@@ -6,6 +6,10 @@
  *
  * エンドポイント:
  *   POST /api/sync/mebius - MEBIUS マスタ同期実行
+ *   POST /api/sync/test   - 接続確認（各 SQL を1件だけ取得して疎通・SQL 妥当性を確認）
+ *
+ * このルーター自体は config.oracle.enabled が true の場合のみ server.js でマウントされる
+ * （config/sync.json が未配置の環境ではルートごと存在しない）。
  */
 
 const express = require('express');
@@ -18,6 +22,26 @@ const router = express.Router();
 
 // admin のみアクセス可能
 router.use(requireAuth, requireRole('admin'));
+
+/**
+ * POST /api/sync/test
+ * MEBIUS Oracle への接続確認用。部門・社員それぞれの取得件数と先頭1件を返すのみで、
+ * サイネージ側 DB（offices / users）へは一切書き込まない。
+ * config/sync.json の SQL・接続情報を変更した際の切り分けに使用する。
+ */
+router.post('/test', async (req, res) => {
+  try {
+    const [departments, employees] = await Promise.all([fetchDepartments(), fetchEmployees()]);
+    res.json({
+      status: 'ok',
+      departments: { count: departments.length, sample: departments[0] || null },
+      employees: { count: employees.length, sample: employees[0] || null }
+    });
+  } catch (err) {
+    console.error('MEBIUS 接続確認エラー:', err);
+    res.status(500).json({ error: `接続確認に失敗しました: ${err.message}` });
+  }
+});
 
 /**
  * POST /api/sync/mebius

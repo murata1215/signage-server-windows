@@ -27,15 +27,21 @@ See `rules/devrelay.md` for DevRelay rules.
 - `npm run pm2:stop` — PM2 停止
 - `npm run pm2:logs` — ログ確認
 
-## 環境変数
+## 環境変数（2026-09-05〜: `.env` / dotenv 経由。`.env.example` 参照）
+
+サーバー起動時に `server.js` 先頭で `dotenv.config()` を実行し `.env` を読み込む
+（`.env` は gitignore 対象。`.env.example` をコピーして作成する）。
 
 | 変数 | デフォルト | 説明 |
 |------|-----------|------|
 | PORT | 3001 | サーバーポート |
-| BASE_PATH | /tsinternal/signage-server-windows | URL ベースパス（IIS ARR 用） |
-| SESSION_SECRET | (内蔵値) | セッション暗号化キー |
-| SIGNAGE_ENCRYPTION_KEY | (内蔵値) | SMB パスワード暗号化キー（AES-256-CBC） |
-| MEBIUS_ORACLE_HOST/PORT/SERVICE/USER/PASSWORD | (PASSWORDのみデフォルトなし) | MEBIUS Oracle DB 連携用（`routes/sync.js`）。PASSWORD は 2026-09-03 にハードコード値を削除済み。未設定時は同期機能が使用不可 |
+| NODE_ENV | development | `production` かつ SESSION_SECRET 未設定/デフォルト値のままだと起動時に fail-fast で停止 |
+| BASE_PATH | /tsinternal/signage-server-windows | URL ベースパス（IIS ARR 用）。管理画面 JS 側は URL から自動検出するため無関係 |
+| SESSION_SECRET | (内蔵値、本番では必須) | セッション暗号化キー |
+| SIGNAGE_ENCRYPTION_KEY | (内蔵値) | SMB パスワード暗号化キー（AES-256-CBC）。**Android クライアントと共有**のため単独変更不可（`lib/crypto.js` 参照） |
+| SIGNAGE_DEFAULT_COMPANY_CODE | 30 | このサーバー（お客様）のデフォルト会社コード |
+| MEBIUS_ORACLE_PASSWORD | (デフォルトなし) | MEBIUS Oracle 接続パスワード。接続先ホスト・対象会社コード・SELECT SQL は `config/sync.json`（`config/sync.example.json` がテンプレート、gitignore 対象）に分離。同ファイル未配置なら同期機能（`routes/sync.js`）は起動時にルートごとマウントされない |
+| ANDROID_APK_SOURCE_URL | (未設定＝現行 GitHub) | Android APK OTA 配信元の上書き（`scripts/sync-android-apk.ps1`） |
 
 ## DB テーブル
 

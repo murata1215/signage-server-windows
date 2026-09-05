@@ -15,6 +15,10 @@
  *   - IIS ARR リバースプロキシ対応（BASE_PATH プレフィクス）
  */
 
+// .env ファイルを読み込み process.env に反映する（config.js より前に実行する必要がある）
+// .env が存在しない環境（.env.example のみ配置された初期状態等）でもエラーにはならない
+require('dotenv').config();
+
 const express = require('express');
 const session = require('express-session');
 const path = require('path');
@@ -128,9 +132,20 @@ app.use(`${BASE_PATH}/api/schedules`, schedulesRoutes);
 const playerRoutes = require('./routes/player');
 app.use(`${BASE_PATH}/api/player`, playerRoutes);
 
-/** マスタ連携 API: MEBIUS Oracle DB からの同期（admin のみ） */
-const syncRoutes = require('./routes/sync');
-app.use(`${BASE_PATH}/api/sync`, syncRoutes);
+/**
+ * マスタ連携 API: MEBIUS Oracle DB からの同期（admin のみ）
+ * config/sync.json が未配置（= config.oracle.enabled === false）の環境では
+ * ルート自体をマウントしない。oracledb は optionalDependencies のため、
+ * 未インストールの環境でも require('./routes/sync') はエラーにならない
+ * （lib/oracle.js が oracledb の require を実行時まで遅延させているため）。
+ */
+if (config.oracle.enabled) {
+  const syncRoutes = require('./routes/sync');
+  app.use(`${BASE_PATH}/api/sync`, syncRoutes);
+  console.log('マスタ連携 API: 有効（config/sync.json を検出）');
+} else {
+  console.log('マスタ連携 API: 無効（config/sync.json 未配置のためルート未マウント）');
+}
 
 /**
  * スクリーンショット配信 API（管理画面用）

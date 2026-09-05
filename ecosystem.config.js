@@ -20,13 +20,15 @@ module.exports = {
     /** 起動スクリプトのパス */
     script: 'server.js',
 
-    /** 環境変数 */
+    /**
+     * 環境変数
+     * BASE_PATH / SESSION_SECRET / SIGNAGE_ENCRYPTION_KEY 等の環境依存値は
+     * ここではなく .env（dotenv、server.js が起動時に読み込む）に一本化する。
+     * .env.example を参照して .env を作成すること。
+     */
     env: {
       NODE_ENV: 'production',
-      PORT: 3001,
-      BASE_PATH: '/tsinternal/signage-server-windows'
-      // 本番環境では SESSION_SECRET を設定すること
-      // SESSION_SECRET: 'your-secret-key-here'
+      PORT: 3001
     },
 
     /** 実行モード: fork（SQLite は単一プロセスで使用するため cluster は使わない） */

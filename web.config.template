@@ -1,0 +1,27 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<!--
+  signage-server-windows - IIS ARR リバースプロキシ設定（テンプレート）
+
+  使い方:
+    1. このファイルを web.config としてコピーする
+    2. {{BASE_PATH}} を実際のベースパス（.env の BASE_PATH と一致させること）に置換する
+       例: /tsinternal/signage-server-windows　（先頭の '/' を含む。ルート直下運用なら空文字にする）
+    3. {{PORT}} を Express サーバーのポート（.env の PORT。既定 3001）に置換する
+
+  前提:
+  - IIS ARR (Application Request Routing) が有効であること
+  - URL Rewrite モジュールがインストール済みであること
+  - {{BASE_PATH}} 以下へのリクエストを Node.js Express サーバー (localhost:{{PORT}}) に転送する
+-->
+<configuration>
+  <system.webServer>
+    <rewrite>
+      <rules>
+        <rule name="signage-server-reverse-proxy" stopProcessing="true">
+          <match url="(.*)" />
+          <action type="Rewrite" url="http://localhost:{{PORT}}{{BASE_PATH}}/{R:1}" />
+        </rule>
+      </rules>
+    </rewrite>
+  </system.webServer>
+</configuration>

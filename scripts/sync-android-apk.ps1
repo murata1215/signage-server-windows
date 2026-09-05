@@ -13,12 +13,16 @@
 #   Manual: powershell -ExecutionPolicy Bypass -File scripts\sync-android-apk.ps1
 #   Task Scheduler: 5min interval (08:00-23:00), task name "サイネージAndroidAPKの更新"
 #
-# Task Scheduler registration:
-#   schtasks /create /tn "SignageAndroidAPKSync" /tr "powershell -ExecutionPolicy Bypass -File D:\tsinternal\signage-server-windows\scripts\sync-android-apk.ps1" /sc minute /mo 15 /ru SYSTEM
+# Task Scheduler registration (パスは実際の配置場所に置き換えること):
+#   schtasks /create /tn "SignageAndroidAPKSync" /tr "powershell -ExecutionPolicy Bypass -File <PROJECT_DIR>\scripts\sync-android-apk.ps1" /sc minute /mo 15 /ru SYSTEM
+#
+# 配信元の切り替え:
+#   環境変数 ANDROID_APK_SOURCE_URL が設定されていればそちらを使用する。
+#   未設定なら既定の GitHub リポジトリ（murata1215/signage-client-android）を使用する。
 # ============================================================
 
 # --- Config ---
-$GITHUB_BASE = "https://raw.githubusercontent.com/murata1215/signage-client-android/main/release"
+$GITHUB_BASE = if ($env:ANDROID_APK_SOURCE_URL) { $env:ANDROID_APK_SOURCE_URL } else { "https://raw.githubusercontent.com/murata1215/signage-client-android/main/release" }
 $VERSION_URL = "$GITHUB_BASE/version.json"
 $APK_URL = "$GITHUB_BASE/signage-android-debug.apk"
 
