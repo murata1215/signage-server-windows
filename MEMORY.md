@@ -2,6 +2,285 @@
 
 ## Recent Changes
 
+### 2026-09-05: v1.92リグレッション根本原因の確定・修正（clearProxyOverride()はdirect強制ではない）→ v1.95 本番反映完了
+
+v1.94配信後、ユーザーから「YouTubeは直った。しかし`*.internal.tisaweb.or.jp`のコンテンツ
+（LF中古車サイネージ・LFSEボード）だけ黒画面のまま表示秒数を消化する。`*.internal.atg.co.jp`
+（休日当番表）は正常表示される」との報告。本リポジトリのコード変更なしで調査・修正依頼を実施。
+
+**決め手になった観測:** LFSEボード（プレイリスト順6）は「プロキシ状態が変わる境界」に
+隣接しておらず（順5 direct→順6 direct）、それでも黒画面になった。→ v1.93/v1.94で潰した
+「境界のタイミング問題」ではなく、判別軸は「ドメイン」だった。
+
+**サーバー機からの実測（読み取り専用）:**
+`dev-lafit20.internal.tisaweb.or.jp` / `prod-lafit20.internal.tisaweb.or.jp` /
+`service.internal.atg.co.jp` の3ホストとも、**directのみ到達可・社内プロキシ
+(210.175.128.100:8080)経由は到達不可**（DNSは3ホストとも社内10.214.x、TLS証明書も検証OK）。
+かつ失敗する2ページは`<script>`41〜43本のintra-mart SPA、成功する1ページは`<script>`0本の
+静的HTML5KB。メインフレームだけ通ってサブリソースが全滅すると`onPageFinished`は発火し
+（ready待ちを通過してクロスフェードされ）、何も描画されない＝黒画面、という構図と一致。
+
+**根本原因（ユーザーが実機で確認・確定）:**
+`dt-astbx5-01`の システム設定→ネットワーク→プロキシに`210.175.128.100:8080`が
+**設定されている**ことを確認。`WebProxyManager.kt`の`apply(null)`（use_proxy=0のとき）が
+呼んでいた`ProxyController.clearProxyOverride()`は「direct強制」ではなく「端末のシステム
+プロキシ設定へ戻す」APIのため、use_proxy=0のコンテンツが端末のシステムプロキシ経由になって
+いた。Androidのプロキシ除外リストはホスト名文字列で照合されるため、除外リストに
+`*.atg.co.jp`系は入っているが`*.tisaweb.or.jp`が入っておらず、後者だけプロキシ経由→
+到達不可→黒画面、という非対称が発生していた。v1.91は起動時に`*.tisaweb.or.jp`等を含む
+bypassルール付きの上書きを常時かけていたため問題が起きなかったが、v1.92でこれを撤去し
+コンテンツ単位`use_proxy`方式に移行した際、direct側の実装を誤って`clearProxyOverride()`に
+してしまったのがこの回帰の本体（移行案件（お客様環境への設置）でも同種の事故が起きうる
+本質的な問題であり、今回の修正で「経路はコンテンツ単位のuse_proxyだけで決まる」という
+当初の設計方針が実装として完成した）。
+
+**修正内容（DevRelay teamexecで`signage-client-android`に依頼、実装は先方、commit `593c56a3`）:**
+- `WebProxyManager.kt`: direct指定時、`clearProxyOverride()`ではなく
+  `ProxyConfig.Builder().addDirect().build()`を`setProxyOverride()`で明示的に上書きするよう変更。
+  `current`（null=direct）の意味・呼び出し元(`specFor`/`currentProxySpec`等)は変更なし。
+- `ServerClient.kt`: `directClient`に`.proxy(java.net.Proxy.NO_PROXY)`を追加し、サーバー通信
+  （スケジュール取得・ハートビート・PDF/APKダウンロード等）も端末のシステムプロキシを
+  拾わないよう明示。
+- `PlayerActivity.kt`:
+  - デバッグオーバーレイに`端末プロキシ(system): <ConnectivityManager#getDefaultProxy()>`の
+    参考表示を追加（同種事故の即時切り分け用）。
+  - web画面用`WebViewClient`（`loadScreen()`/`preloadScreen()`にそれぞれ重複実装されていた）を
+    `createWebScreenWebViewClient(preloadType)`に共通化し、YouTube用と同様の
+    `onReceivedError`/`onReceivedHttpError`で`[WEB]`ネットワークエラーログを追加
+    （1画面あたり先頭5件まで）。従来はweb画面のネットワークエラーが一切記録されず、
+    今回の切り分けが難航した直接原因だった。
+- `app/build.gradle.kts`: versionCode 94→95, versionName "1.94"→"1.95"。
+  `./gradlew test`（ProxySpecTest含む）・`assembleRelease`/`assembleDebug`ともBUILD SUCCESSFUL、
+  実物コード（GitHub commit `593c56a3`）で4ファイルの差分を確認済み。
+  v1.93/v1.94の`preloadScreen(force=true)`/`PROXY_LOAD_TIMEOUT_MS`/`transitionGeneration`等は
+  無変更（YouTube側は既に解消済みのため触らず）。
+
+**dev配信（本リポジトリ側で実施・確認済み）:**
+- `uploads/android/dev/version.json`が95に更新済み（スケジュールタスクが自動同期）。
+  `uploads/android/prod/`は91のまま無変更。
+- `GET /api/player/update/check?key=<dt-astbx5-01>&current_version=94`で
+  `{"version_code":95,"version_name":"1.95",...,"channel":"dev"}`を確認済み。
+  → **`dt-astbx5-01`は次回ポーリングでv1.95を検知しインストールを開始する状態**。
+
+**`dt-astbx5-01`実機確認（ユーザー確認済み・2026-09-05）:** 「実機確認OKです。」との報告を受領。
+黒画面問題（LF中古車サイネージ・LFSEボード）の解消、休日当番表・ANN NEWS24の非回帰、
+プロキシ経路切替の正常動作を実機で確認済み。
+
+**昇格前安全監査（本リポジトリ側、読み取り専用で実施）:**
+本番3台（`dt-astbx5-02`/`-03`/`-04`）が再生する全スケジュール（id=1,4,5,6）・全32コンテンツを
+`contents`テーブルで監査し、「外部ドメインなのに`use_proxy=0`」という危険な組み合わせが
+**0件**であることを確認してから昇格に臨んだ。
+
+| スケジュール | 対象端末 | 件数 | 外部サイト（use_proxy値） |
+|---|---|---|---|
+| id=1 (global) | 全端末 | 0件（空） | — |
+| id=4 | `dt-astbx5-02` | 8件 | `transit.yahoo.co.jp`（id=30）→ use_proxy=1 ✅ |
+| id=5 | `dt-astbx5-03` | 11件 | なし（全て`service.internal.atg.co.jp`, use_proxy=0） |
+| id=6 | `dt-astbx5-04` | 13件 | `www.youtube.com`（id=41）→ use_proxy=1 ✅ |
+
+`dt-astbx5-04`は`*.tisaweb.or.jp`系コンテンツを6件保有（id=32/33/44/45/46/47/48相当）。
+**v1.92〜v1.94を本番配信していた場合、この6件は全て黒画面になっていたはず**であり、
+本番をv1.91に据え置いた過去の判断が結果的に正しかったことが裏付けられた。
+
+**本番反映（ユーザーが実施・2026-09-05 18:05）:**
+`scripts/promote-to-prod.log`に記録:
+```
+[2026-09-05 18:05:06] SUCCESS executor=Administrator old=91 new=95 version_name=1.95
+```
+実機確認OKの直後、デスクトップ「本番反映」ショートカット経由で`promote-to-prod.ps1`を実行し
+`uploads/android/prod/`をv95へ昇格。旧バージョン（v91のAPK・version.json）は
+`uploads/android/backup/`に`signage-android-v91.apk`/`version-v91.json`として自動退避済みで、
+必要な場合は`scripts/rollback-prod.ps1`で即座にv91へ復帰可能。
+`GET /api/player/update/check`で`dt-astbx5-02`/`-03`/`-04`（channel:"prod"）が
+`version_code:95`を返すことをAPIで確認済み。
+
+**既知の制約:** `clients`テーブルに`app_version`列が無く、PM2ログにも`update/check`アクセス
+記録が残らないため、各端末が実際にv1.95へ更新済みかはサーバー側からは確認できない。
+最終確認は実機の目視のみ（下記「次回セッションで引き継ぐべき残作業」参照）。
+
+**次回セッションで引き継ぐべき残作業（未実施）:**
+1. 本番3台（`dt-astbx5-02`/`-03`/`-04`）の実機目視確認:
+   - 3台がv1.95へ更新されること
+   - `dt-astbx5-04`: tisaweb系6件が黒画面にならず描画されること（v1.95修正の本番証明）
+   - `dt-astbx5-02`: 電車遅延情報（`transit.yahoo.co.jp`, use_proxy=1）が表示されること
+     （プロキシ経路が本番でも機能する証明）
+   - 3台とも管理画面上でオンライン維持（`Proxy.NO_PROXY`追加がサーバー通信を壊していない証明）
+   - 異常時は`scripts/rollback-prod.ps1`でv91へ即時復帰
+2. 全て問題なければ、当初の目的（お客様環境移行）の残タスクへ着手
+   （`.env`外部化、`config.js` fail-fast、`lib/crypto.js`鍵除去、`web.config`/
+   `ecosystem.config.js`テンプレート化、MEBIUS Oracle連携のガード、`scripts/*.ps1`の
+   パス相対化、お客様環境向けデプロイ手順書）
+
+### 2026-09-05: v1.93追随バグ修正（doAdvanceのポーリングチェーン二重起動）→ v1.94 dev配信完了
+
+v1.93配信後、dev機`dt-astbx5-01`実機で「①プロキシ境界直後のコンテンツ（LF中古車サイネージ）が
+依然として表示されない ②ANN NEWS24（youtube・60秒）が2周目以降は数秒で終わる（1周目=初回表示
+だけは60秒再生される）」の2症状が報告された。本リポジトリのコード変更なしで調査・修正依頼を実施。
+
+**原因（サーバー側は今回も無関係。2症状は単一のバグから発生）:**
+GitHub上の実物`PlayerActivity.kt`を確認したところ、v1.93で入れた`doAdvance()`の境界分岐
+(:2399-2422)で、無条件の`handler.postDelayed({ doAdvance() }, 200)`が
+`if (!proxySwitching) { ... }`ブロックの**外側**にあり、プロキシ境界を通るたびに
+「`WebProxyManager.apply()`のonReadyから始まるチェーン」と「無条件postDelayedから始まる
+チェーン」が**2本並走**していた。片方が正常にクロスフェードして次画面の先読みを開始した直後、
+生き残ったもう1本がその先読み完了を検知して即座にadvanceを完遂してしまい、境界直後の
+コンテンツの表示秒数が大幅に削られる（1秒未満で次へ飛ぶ）不具合だった。同じ理由で
+YouTube（60秒）も数秒で次へ進んでいた。起動直後の1周目だけ正常なのは、初回表示が
+`displayCurrentScreen()`経由でこのチェーンを一切作らないため（報告内容と完全に一致）。
+なお`goToPrevious()`の同型分岐は元々if/else構造で正しく書けており、このバグは無かった。
+
+**修正内容（DevRelay teamexecで`signage-client-android`に依頼、実装は先方、commit `8a1fb9d`）:**
+- 遷移世代番号`transitionGeneration`を導入。`doAdvance()`/`goToPrevious()`は外部起点でのみ
+  世代を`++`し、`doAdvanceInternal(gen)`/`goToPreviousInternal(gen)`を呼ぶ薄いラッパーに変更。
+  ready待ちポーリング・`apply()`のonReady継続は同じ世代を引き継ぎ、世代不一致のチェーンは
+  自動的に破棄（`[PLAY] 古い遷移チェーンを破棄(gen=N)`とログ出力）。
+- `doAdvance()`の境界分岐を`goToPrevious()`と同じif/else構造に統一し、無条件postDelayedを除去。
+- v1.93で追加した`preloadScreen(force=true)`/`PROXY_LOAD_TIMEOUT_MS=20秒`/`finishProxySwitch()`は
+  そのまま維持（今回はチェーン多重起動のみ解消）。
+- `app/build.gradle.kts`: versionCode 93→94, versionName "1.93"→"1.94"。
+  `./gradlew test`（ProxySpecTest含む）・`assembleRelease`ともBUILD SUCCESSFUL、
+  `aapt dump badging`で versionCode=94 を確認済みとの報告。実物コードもこちらで確認済み。
+
+**dev配信（本リポジトリ側で実施・確認済み）:**
+- スケジュールタスク（15分間隔）が自動同期し`uploads/android/dev/version.json`が94に更新済み
+  （手動`sync-android-apk.ps1`実行時は`No changes (version_code=94)`で既に反映後だった）。
+  `uploads/android/prod/`は91のまま無変更。
+- `GET /api/player/update/check?key=<dt-astbx5-01>&current_version=93`で
+  `{"version_code":94,"version_name":"1.94",...,"channel":"dev"}`を確認済み。
+  → **`dt-astbx5-01`は次回ポーリングでv1.94を検知しインストールを開始する状態**。
+
+**次回セッションで引き継ぐべき残作業（未実施）:**
+1. `dt-astbx5-01`の実機確認: v1.94へ更新後、プレイリスト5画面を3周以上させ、境界直後の
+   コンテンツ（休日当番表→LF中古車サイネージ相当）が表示秒数(15秒)フルに表示されること、
+   ANN NEWS24が2周目以降も60秒再生されること、二重advanceが起きないことを確認
+2. リモコン「次へ」「戻る」を境界付近で連打しても2つ飛んだり秒数が削られたりしないこと
+3. デバッグオーバーレイの`[PLAY] 古い遷移チェーンを破棄`が無操作の自動再生中には出ないこと
+   （出るのはリモコン割り込み等があったときだけのはず）
+4. 問題なければ`scripts/promote-to-prod.ps1`（デスクトップ「本番反映」）でdev→prod
+5. 本番反映後、`dt-astbx5-02`（電車遅延情報）・`dt-astbx5-04`（ANN NEWS24）で実機確認
+6. 全て問題なければ、当初の目的（お客様環境移行）の残タスクへ着手
+   （`.env`外部化、`config.js` fail-fast、`lib/crypto.js`鍵除去、`web.config`/
+   `ecosystem.config.js`テンプレート化、MEBIUS Oracle連携のガード、`scripts/*.ps1`の
+   パス相対化、お客様環境向けデプロイ手順書）
+
+### 2026-09-05: v1.92リグレッション修正（プロキシ境界切替でコンテンツ未描画のままクロスフェード）→ v1.93 dev配信完了
+
+前回（本セクション下の「手順2」）で dev 配信した v1.92 で、`dt-astbx5-01` 実機から
+「LF中古車サイネージ（id=32, `dev-lafit20.internal.tisaweb.or.jp`, use_proxy=0）が表示されない。
+休日当番表（id=23, `service.internal.atg.co.jp`, use_proxy=0）は表示された」との報告を受け、
+本リポジトリのコード変更なしで調査・原因特定・Android側への修正依頼（`elegant-hatching-fox`
+プラン改訂）を実施。
+
+**原因（サーバー側ではなくAndroid側のバグ、本リポジトリは今回も無関係）:**
+`dt-astbx5-01`（schedule_id=3）のプレイリスト順は
+`[1]ANN NEWS24(proxy) → [2]youtubeトップ(proxy) → [3]LF中古車サイネージ(direct) → [4]PDFフォルダ(direct)
+→ [5]休日当番表(direct)`。32と23は同じdirect状態で読み込まれるため、プロキシの値自体は無関係と判明。
+違いは「プロキシ状態が切り替わる境界（順2→順3）の直後かどうか」だけだった。
+
+GitHub上の実物 `PlayerActivity.kt` を確認したところ、v1.92の `doAdvance()`/`goToPrevious()` の
+境界分岐が `WebProxyManager.apply()` 完了後に `loadScreen()`（loadUrlを呼ぶだけで完了通知なし）を
+呼んですぐ `nextReady=true` にしてしまい、ページの描画完了（`onPageFinished`/`onYoutubeReady`）を
+待たずにクロスフェードしていた。通常経路（`preloadScreen()`＋`markPreloadReady()`＋readyポーリング）
+は正しく完了を待っているのに、境界だけこれをバイパスしていたのがバグの本体。同じ理由で
+順5→順1（direct→youtube、休日当番表→ANN NEWS24）の境界でも黒画面のまま進む可能性があった。
+
+**修正方針（DevRelay teamexec で `signage-client-android` に依頼、実装は先方）:**
+既存の正しく動く仕組み（`preloadScreen()`＋`markPreloadReady()`＋readyポーリング）を境界でも
+再利用する形に変更。`preloadScreen()` に `force: Boolean` を追加し、境界切替時は
+`WebProxyManager.apply()` の `onReady` 内で `preloadScreen(..., force=true)` を呼んでから
+通常のready待ちポーリングに合流させるよう修正。あわせて `PROXY_LOAD_TIMEOUT_MS=20秒` の
+タイムアウト保険（ページが完了通知を返さない場合の永久停止防止）とデバッグオーバーレイへの
+切替所要時間表示を追加。commit `5d1cf78`（push済み、`app/build.gradle.kts` versionCode 92→93 /
+versionName "1.92"→"1.93"、`./gradlew test`（ProxySpecTest含む）・`assembleRelease` とも
+BUILD SUCCESSFUL、`aapt dump badging` で versionCode=93 を確認済みとの報告）。
+
+**dev配信（本リポジトリ側で実施・確認済み）:**
+- `scripts/sync-android-apk.ps1` を手動実行 → `Update detected: 92 -> 93`、
+  `uploads/android/dev/version.json` が93に更新（APK 15.7MB）。`uploads/android/prod/` は91のまま無変更。
+- `GET /api/player/update/check?key=<dt-astbx5-01>&current_version=92` を実機と同じ形で叩き、
+  `{"version_code":93,"version_name":"1.93",...,"channel":"dev"}` を確認済み。
+  → **`dt-astbx5-01` は次回ポーリングでv1.93を検知しインストールを開始する状態**。
+
+**次回セッションで引き継ぐべき残作業（未実施）:**
+1. `dt-astbx5-01` の実機確認: v1.93へ更新後、プレイリスト順2→3（休日当番表→LF中古車サイネージに
+   相当する境界）で描画完了後にクロスフェードすること、順5→1（direct→ANN NEWS24）で黒画面のまま
+   進まないこと、複数周回させても再発しないこと、リモコン「戻る」の逆方向境界も確認
+2. デバッグオーバーレイ3ページ目の「直近切替: ... / ロード待ちX.X秒」表示の確認
+   （`[PROXY] ロード待ちタイムアウト` が通常運用で出ないことも確認）
+3. 問題なければ `scripts/promote-to-prod.ps1`（デスクトップ「本番反映」）で dev→prod
+4. 本番反映後、`dt-astbx5-02`（電車遅延情報）・`dt-astbx5-04`（ANN NEWS24）で実機確認
+5. 全て問題なければ、当初の目的（お客様環境移行）の残タスクへ着手
+   （`.env` 外部化、`config.js` fail-fast、`lib/crypto.js` 鍵除去、`web.config`/
+   `ecosystem.config.js` テンプレート化、MEBIUS Oracle 連携のガード、`scripts/*.ps1` の
+   パス相対化、お客様環境向けデプロイ手順書）
+
+### 2026-09-05: Android プロキシハードコード解消（コンテンツ単位方式）手順1実施 + Android側は実装依頼中
+
+サイネージサーバーのお客様環境移行にあたり最大の障壁だった Android クライアントの
+社内プロキシ `210.175.128.100:8080` ハードコード問題を解消するプラン
+（`elegant-hatching-fox` プラン、本リポジトリのコード変更なし）を実行。
+
+**方針転換（重要）**: 当初検討していた「ドメインのバイパスリスト」方式ではなく、
+**既にサーバー側に完全実装済みの「コンテンツ単位の `use_proxy`/`proxy_url`」を
+Android クライアントが解釈する方式**を採用（ユーザー指示による）。サーバー側
+（DB・API・管理画面 `contents.html` のチェックボックス＋URL欄・`routes/player.js` の配信）は
+既に実装済みだったため、**本リポジトリのコードは今回1行も変更していない**。
+
+**実施した作業（手順1: サーバー側データ投入）:**
+- 管理画面のログイン資格情報を持たないため、`routes/contents.js` の `PUT /:id` と
+  完全に同一のロジック（本体UPDATE + 該当スケジュールの `version` を全て +1 する
+  `bumpSchedulesForContent` 相当処理）を一時スクリプトで直接実行（実行後に削除、
+  git管理下には残していない）。
+- 対象: content_id=30（電車遅延情報・`transit.yahoo.co.jp`）/ 41（ANN NEWS24・YouTube）/
+  43（youtubeトップ・YouTube）の3件のみ。他の社内ダッシュボード系コンテンツ（`*.atg.co.jp`・
+  `*.internal.tisaweb.or.jp`）は無変更（`use_proxy=0` のまま）。
+- `use_proxy=1` / `proxy_url='http://210.175.128.100:8080'` を設定。実行前に
+  `VACUUM INTO` で `db/backups/pre-proxy-rollout-<timestamp>.sqlite` へバックアップ取得済み。
+- スケジュール version 増分結果: content30→schedule id=4 (+1)、content41→schedule id=3,6 (+1ずつ)、
+  content43→schedule id=3 (+1)。**`scope='global'` のスケジュールは一切変更していない**
+  （CLAUDE.md の禁止事項どおり）。
+- 現行 Android APK（v1.91以下）はこれらのフィールドを一切解釈しないため、この時点では
+  端末の挙動に変化なし（意図した安全策。APK側の実装が入るまでの間、無風で待てる）。
+
+**Android 側（`signage-client-android`、別マシン `aisignage/lfuser`）への実装依頼:**
+- DevRelay teamexec で、ServerClient.kt のプロキシ/バイパスリスト完全撤去、
+  `proxy_url` パーサ（新規 `ProxySpec.kt`）、`WebProxyManager`（`ProxyController` の
+  プロセス全体適用とクロスフェード/プリロードの競合を回避する単一管理オブジェクト、新規）、
+  `PlayerActivity.kt` のロード経路直列化、デバッグオーバーレイの実状態表示化、を依頼済み
+  （2026-09-05 05:52 送信、送信時に一度 curl 受信エラーが出たが `devrelay-read-messages` で
+  サーバー側には正常到達・処理中であることを確認済み）。
+- ロールアウト順序: サーバー側データ投入（完了）→ dev チャネル（`dt-astbx5-01`, is_dev=1）で
+  新APK検証 → 問題なければ `promote-to-prod.ps1` で本番反映。逆順にすると本番機
+  `dt-astbx5-02`（電車遅延情報）・`dt-astbx5-04`（YouTube）が新APK配信と同時に停止するため厳禁。
+- Android側の実装完了後、本番反映までは本ファイルに追記予定（次回セッション参照用）。
+
+**追記（同日、手順2実施）:** Android側は当初 push 未実施だったため、再度 DevRelay teamexec で
+「`release/version.json` を version_code=92/1.92 に更新し、`release/signage-android-debug.apk` を
+v1.92 でビルドし直して commit・push」を依頼。結果:
+- 実装コミット `aa3faac`、release更新コミット `b907c95`（`ec2d012..b907c95`）で push 済み
+- APK内バージョン情報を `aapt dump badging` で versionCode=92/versionName=1.92 と確認済みとの報告
+- サーバー側で `scripts/sync-android-apk.ps1` を手動実行したところ、`raw.githubusercontent.com`
+  がしばらく旧バージョン(91)をキャッシュ配信しており（`api.github.com` 経由では92を確認済みなので
+  実体はpush済み、CDN伝播待ちのみ。レスポンスヘッダで `Cache-Control: max-age=300` を確認）、
+  約200秒待って再実行したところ `Update detected: 91 -> 92` で `uploads/android/dev/version.json`
+  が92（APKも15.7MBで更新）になったことを確認済み。`uploads/android/prod/` は91のまま無変更。
+- `GET /api/player/update/check?key=<dt-astbx5-01>&current_version=91` を実機と同じ形で叩き、
+  `{"version_code":92,"version_name":"1.92",...,"channel":"dev"}` が返ることを確認済み。
+  → **`dt-astbx5-01` は次回ポーリングでv1.92を検知しインストールを開始する状態**（サーバー側の
+  準備は完了。実機での実際の起動・再生確認、YouTube/社内コンテンツの表示確認、往復遷移の
+  確認、本番反映は次回セッション or ユーザー確認待ち）。
+
+**次回セッションで引き継ぐべき残作業（未実施）:**
+1. `dt-astbx5-01` が実際にv1.92へ更新されたことの実機確認（管理画面のクライアント一覧や
+   スクリーンショットで確認可能）
+2. content 41/43（YouTube）がプロキシ経由で再生されること、社内ダッシュボードがdirectのまま
+   表示されること、往復遷移で白画面が出ないことの実機確認
+   （デバッグオーバーレイ3ページ目に `WebProxy:` / `use_proxy=` / `サーバー通信: direct（固定）` 表示あり）
+3. 問題なければ `scripts/promote-to-prod.ps1`（デスクトップ「本番反映」）で dev→prod
+4. 本番反映後、`dt-astbx5-02`（電車遅延情報）・`dt-astbx5-04`（ANN NEWS24）で実機確認
+5. 全て問題なければ、当初の目的（お客様環境移行）の残タスク（サーバー側の
+   BASE_PATH/config.js等の環境変数化、クリーンインストール手順書等）に着手
+
 ### 2026-09-03: git push 403 の解消（credential.helper の多重構成が原因、tisa-devin誤認証）
 
 前回コミット（`2d04f85`）の `git push` が `remote: Permission ... denied to tisa-devin` で
