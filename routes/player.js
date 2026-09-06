@@ -117,12 +117,119 @@ router.get('/unassigned-clients', (req, res) => {
 router.use(authenticateClient);
 
 /**
- * GET /api/player/schedule?key={client_key}
- * 全社共通スケジュールと端末個別スケジュールをマージしたプレイリストを返す。
+ * スケジュール1件分のコンテンツをプレイリスト配列に追記する（global/office/client 共通ロジック）。
  *
- * マージ順序:
+ * 【重要】global・office・client の3スコープでロジックが完全に同一のため、2026-09-06〜
+ * この関数に共通化した。過去に global 用と client 用のコードが別々にコピペされており、
+ * 片方だけ修正して pdf_folder が client スコープで動かない障害が発生した実績がある
+ * （doc/changelog.md 参照）。修正・機能追加する際は3スコープすべてに効くこの関数を編集し、
+ * 絶対に呼び出し元へロジックをコピーしないこと。
+ *
+ * @param {import('better-sqlite3').Database} db
+ * @param {object|null|undefined} schedule - schedules テーブルの1行（無ければ何もしない）
+ * @param {'global'|'office'|'client'} scopeName - レスポンスの entry.scope に設定する値
+ * @param {Array} playlist - 追記先のプレイリスト配列（破壊的に push する）
+ * @param {{serverDate: string, timeRulesStmt: import('better-sqlite3').Statement, basePath: string, clientKey: string}} ctx
+ */
+function appendScheduleContents(db, schedule, scopeName, playlist, ctx) {
+  if (!schedule) return;
+
+  const { serverDate, timeRulesStmt, basePath, clientKey } = ctx;
+  // デフォルト秒数: スケジュールに設定されていればそれを使用、なければ30秒
+  const defaultDuration = schedule.default_duration || 30;
+
+  const items = db.prepare(`
+    SELECT sc.id, sc.content_id, sc.display_order, sc.duration_seconds,
+           sc.valid_from, sc.valid_to,
+           c.name, c.type, c.url, c.file_path, c.pdf_page_duration, c.use_proxy, c.proxy_url,
+           c.smb_path, c.smb_username, c.smb_password, c.first_page_only
+    FROM schedule_contents sc
+    JOIN contents c ON sc.content_id = c.id
+    WHERE sc.schedule_id = ?
+    ORDER BY sc.display_order
+  `).all(schedule.id);
+
+  for (const item of items) {
+    // 表示期間チェック: valid_from / valid_to が設定されている場合、
+    // 今日の日付が範囲外ならプレイリストに含めない
+    if (item.valid_from && serverDate < item.valid_from) continue;
+    if (item.valid_to && serverDate > item.valid_to) continue;
+    // このコンテンツの時間帯別ルールを取得
+    const timeRules = timeRulesStmt.all(item.id);
+
+    const entry = {
+      id: item.id,
+      scope: scopeName,
+      content_id: item.content_id,
+      name: item.name,
+      type: item.type,
+      // youtube のみ 0 をそのまま配信する（0 = 動画の長さぶん再生。クライアント側で解釈）。
+      // それ以外のタイプは従来どおり 0 → スケジュール既定秒数にフォールバック。
+      duration_seconds: item.type === 'youtube'
+        ? item.duration_seconds
+        : (item.duration_seconds > 0 ? item.duration_seconds : defaultDuration),
+      display_order: item.display_order,
+      use_proxy: item.use_proxy === 1,
+      proxy_url: item.proxy_url
+    };
+
+    // 時間帯別ルールがあればクライアント側での判定用に付与する
+    // クライアントは再生時に server_time を基準に現在時刻を算出し、
+    // time_rules に該当すればその秒数を duration_seconds の代わりに使用する
+    //
+    // youtube 以外のタイプでルールの秒数が 0 の場合は、entry.duration_seconds と
+    // 同じ扱い（= 既定秒数）になるよう配信時に丸める。0 のまま渡すとクライアントが
+    // 0 秒表示と解釈してしまうため。youtube は 0 = 動画の長さなので素通しする。
+    if (timeRules.length > 0) {
+      entry.time_rules = item.type === 'youtube'
+        ? timeRules
+        : timeRules.map((r) => ({
+            ...r,
+            duration_seconds: r.duration_seconds > 0 ? r.duration_seconds : defaultDuration
+          }));
+    }
+
+    // タイプ別のフィールド設定
+    if (item.type === 'pdf') {
+      // PDF: file_url とページ表示秒数を設定
+      entry.file_url = `${basePath}/api/player/content/${item.content_id}/file?key=${clientKey}`;
+      entry.pdf_page_duration = item.pdf_page_duration || config.defaults.pdfPageDuration;
+    } else if (item.type === 'pdf_folder') {
+      // PDFフォルダ（SMB共有）: SMB接続情報を配信
+      entry.smb_path = item.smb_path;
+      entry.smb_username = item.smb_username;
+      entry.smb_password = item.smb_password;  // 暗号化されたまま配信
+      entry.first_page_only = item.first_page_only === 1;
+      // 仕様3.4節: first_page_only の値に応じて pdf_page_duration を設定
+      // true（1ページ目のみ）: pdf_page_duration = null
+      // false（全ページ）: pdf_page_duration = duration_seconds
+      entry.pdf_page_duration = entry.first_page_only ? null : entry.duration_seconds;
+      entry.url = null;
+      entry.file_url = null;
+      entry.use_proxy = false;
+    } else if (item.type === 'youtube') {
+      // YouTube: 視聴 URL をそのまま配信する。
+      // video_id の抽出はクライアント側（extractYoutubeId）の責務。
+      // use_proxy / proxy_url はコンテンツ設定のまま（上部で設定済み・変更しない）。
+      entry.url = item.url;
+      entry.file_url = null;
+    } else {
+      // Web: url をそのまま設定
+      entry.url = item.url;
+    }
+
+    playlist.push(entry);
+  }
+}
+
+/**
+ * GET /api/player/schedule?key={client_key}
+ * 全社共通・拠点別・端末個別スケジュールをマージしたプレイリストを返す。
+ *
+ * マージ順序（連結。置換ではない）:
  *   1. global コンテンツ（display_order 順）
- *   2. client コンテンツ（display_order 順）
+ *   2. office コンテンツ（display_order 順、端末が拠点に割り当てられている場合のみ）
+ *   3. client コンテンツ（display_order 順）
  *
  * レスポンス形式は Electron クライアントの fetchPlaylistFromServer() が期待する形式に厳密に準拠する。
  *
@@ -143,6 +250,14 @@ router.use(authenticateClient);
  *   - 'youtube' : duration_seconds を 0 のまま配信する。0 は「動画の長さぶん再生」を
  *       意味し、クライアント側で解釈する。url には YouTube の視聴 URL をそのまま入れ、
  *       file_url は null になる。video_id の抽出はクライアント責務。
+ *
+ * version とラチェット（2026-09-06〜）:
+ *   version は global + office + client の version 合計 + clients.schedule_epoch。
+ *   Android プレイヤーは version の変化でのみキャッシュを再取得するが、比較演算子が
+ *   「!=」か「>」か不明なため、拠点の無効化・削除・端末の拠点移動などで version が
+ *   減少すると端末が二度と更新を取りに行かなくなる恐れがある。そのため配信直前に
+ *   clients.served_version（これまでに配信した最大値）と比較し、下回りそうな場合は
+ *   schedule_epoch を加算して吸収する（= version は常に単調増加を保証する）。
  */
 router.get('/schedule', (req, res) => {
   try {
@@ -158,18 +273,37 @@ router.get('/schedule', (req, res) => {
       "SELECT * FROM schedules WHERE scope = 'global' AND is_active = 1 AND company_code = ?"
     ).get(cc);
 
+    // 拠点別スケジュールを取得（端末が拠点に割り当てられている場合のみ。自社のみ）
+    const officeSchedule = client.office_id ? db.prepare(
+      "SELECT * FROM schedules WHERE scope = 'office' AND office_id = ? AND is_active = 1 AND company_code = ?"
+    ).get(client.office_id, cc) : null;
+
     // 端末個別スケジュールを取得（自社のみ）
     const clientSchedule = db.prepare(
       "SELECT * FROM schedules WHERE scope = 'client' AND client_id = ? AND is_active = 1 AND company_code = ?"
     ).get(client.id, cc);
 
-    // バージョン番号の算出: 両スケジュールのバージョンの合計
+    // バージョン番号の算出: 3スコープのバージョンの合計 + ラチェットオフセット
     // クライアントはこの値でキャッシュの有効性を判定する
-    const version = (globalSchedule ? globalSchedule.version : 0) +
-                    (clientSchedule ? clientSchedule.version : 0);
+    let version = (globalSchedule ? globalSchedule.version : 0) +
+                  (officeSchedule ? officeSchedule.version : 0) +
+                  (clientSchedule ? clientSchedule.version : 0) +
+                  client.schedule_epoch;
 
-    // 再生時間帯の決定: 個別スケジュールがあればそちらを優先、なければ全社を使用
-    const activeSchedule = clientSchedule || globalSchedule;
+    // ラチェット: version は既に配信済みの served_version を絶対に下回らない。
+    // 下回る場合は schedule_epoch を追加でかさ増しして帳尻を合わせ、以後もこのオフセットが効き続ける。
+    if (version < client.served_version) {
+      const bump = client.served_version - version + 1;
+      db.prepare('UPDATE clients SET schedule_epoch = schedule_epoch + ? WHERE id = ?').run(bump, client.id);
+      version = client.served_version + 1;
+    }
+    // 変化が無いポーリングでは UPDATE を発行しない（ポーリング間隔が短いため WAL 肥大化を避ける）
+    if (version !== client.served_version) {
+      db.prepare('UPDATE clients SET served_version = ? WHERE id = ?').run(version, client.id);
+    }
+
+    // 再生時間帯の決定: client > office > global の優先順位
+    const activeSchedule = clientSchedule || officeSchedule || globalSchedule;
     const playStartTime = activeSchedule ? activeSchedule.play_start_time : '07:00';
     const playEndTime = activeSchedule ? activeSchedule.play_end_time : '20:00';
 
@@ -192,174 +326,12 @@ router.get('/schedule', (req, res) => {
       'SELECT time_start, time_end, duration_seconds FROM schedule_content_time_rules WHERE schedule_content_id = ? ORDER BY time_start'
     );
 
-    // 全社共通コンテンツを追加
-    if (globalSchedule) {
-      // デフォルト秒数: スケジュールに設定されていればそれを使用、なければ30秒
-      const globalDefaultDuration = globalSchedule.default_duration || 30;
+    const ctx = { serverDate, timeRulesStmt, basePath: req.app.locals.basePath, clientKey };
 
-      const globalContents = db.prepare(`
-        SELECT sc.id, sc.content_id, sc.display_order, sc.duration_seconds,
-               sc.valid_from, sc.valid_to,
-               c.name, c.type, c.url, c.file_path, c.pdf_page_duration, c.use_proxy, c.proxy_url,
-               c.smb_path, c.smb_username, c.smb_password, c.first_page_only
-        FROM schedule_contents sc
-        JOIN contents c ON sc.content_id = c.id
-        WHERE sc.schedule_id = ?
-        ORDER BY sc.display_order
-      `).all(globalSchedule.id);
-
-      for (const item of globalContents) {
-        // 表示期間チェック: valid_from / valid_to が設定されている場合、
-        // 今日の日付が範囲外ならプレイリストに含めない
-        if (item.valid_from && serverDate < item.valid_from) continue;
-        if (item.valid_to && serverDate > item.valid_to) continue;
-        // このコンテンツの時間帯別ルールを取得
-        const timeRules = timeRulesStmt.all(item.id);
-
-        const entry = {
-          id: item.id,
-          scope: 'global',
-          content_id: item.content_id,
-          name: item.name,
-          type: item.type,
-          // youtube のみ 0 をそのまま配信する（0 = 動画の長さぶん再生。クライアント側で解釈）。
-          // それ以外のタイプは従来どおり 0 → スケジュール既定秒数にフォールバック。
-          duration_seconds: item.type === 'youtube'
-            ? item.duration_seconds
-            : (item.duration_seconds > 0 ? item.duration_seconds : globalDefaultDuration),
-          display_order: item.display_order,
-          use_proxy: item.use_proxy === 1,
-          proxy_url: item.proxy_url
-        };
-
-        // 時間帯別ルールがあればクライアント側での判定用に付与する
-        // クライアントは再生時に server_time を基準に現在時刻を算出し、
-        // time_rules に該当すればその秒数を duration_seconds の代わりに使用する
-        //
-        // youtube 以外のタイプでルールの秒数が 0 の場合は、entry.duration_seconds と
-        // 同じ扱い（= 既定秒数）になるよう配信時に丸める。0 のまま渡すとクライアントが
-        // 0 秒表示と解釈してしまうため。youtube は 0 = 動画の長さなので素通しする。
-        if (timeRules.length > 0) {
-          entry.time_rules = item.type === 'youtube'
-            ? timeRules
-            : timeRules.map((r) => ({
-                ...r,
-                duration_seconds: r.duration_seconds > 0 ? r.duration_seconds : globalDefaultDuration
-              }));
-        }
-
-        // タイプ別のフィールド設定
-        if (item.type === 'pdf') {
-          // PDF: file_url とページ表示秒数を設定
-          entry.file_url = `${req.app.locals.basePath}/api/player/content/${item.content_id}/file?key=${clientKey}`;
-          entry.pdf_page_duration = item.pdf_page_duration || config.defaults.pdfPageDuration;
-        } else if (item.type === 'pdf_folder') {
-          // PDFフォルダ（SMB共有）: SMB接続情報を配信
-          entry.smb_path = item.smb_path;
-          entry.smb_username = item.smb_username;
-          entry.smb_password = item.smb_password;  // 暗号化されたまま配信
-          entry.first_page_only = item.first_page_only === 1;
-          // 仕様3.4節: first_page_only の値に応じて pdf_page_duration を設定
-          // true（1ページ目のみ）: pdf_page_duration = null
-          // false（全ページ）: pdf_page_duration = duration_seconds
-          entry.pdf_page_duration = entry.first_page_only ? null : entry.duration_seconds;
-          entry.url = null;
-          entry.file_url = null;
-          entry.use_proxy = false;
-        } else if (item.type === 'youtube') {
-          // YouTube: 視聴 URL をそのまま配信する。
-          // video_id の抽出はクライアント側（extractYoutubeId）の責務。
-          // use_proxy / proxy_url はコンテンツ設定のまま（上部で設定済み・変更しない）。
-          entry.url = item.url;
-          entry.file_url = null;
-        } else {
-          // Web: url をそのまま設定
-          entry.url = item.url;
-        }
-
-        playlist.push(entry);
-      }
-    }
-
-    // 端末個別コンテンツを追加
-    if (clientSchedule) {
-      // デフォルト秒数: 端末スケジュールに設定されていればそれを使用、なければ30秒
-      const clientDefaultDuration = clientSchedule.default_duration || 30;
-
-      const clientContents = db.prepare(`
-        SELECT sc.id, sc.content_id, sc.display_order, sc.duration_seconds,
-               sc.valid_from, sc.valid_to,
-               c.name, c.type, c.url, c.file_path, c.pdf_page_duration, c.use_proxy, c.proxy_url,
-               c.smb_path, c.smb_username, c.smb_password, c.first_page_only
-        FROM schedule_contents sc
-        JOIN contents c ON sc.content_id = c.id
-        WHERE sc.schedule_id = ?
-        ORDER BY sc.display_order
-      `).all(clientSchedule.id);
-
-      for (const item of clientContents) {
-        // 表示期間チェック: valid_from / valid_to が設定されている場合、
-        // 今日の日付が範囲外ならプレイリストに含めない
-        if (item.valid_from && serverDate < item.valid_from) continue;
-        if (item.valid_to && serverDate > item.valid_to) continue;
-        // このコンテンツの時間帯別ルールを取得
-        const timeRules = timeRulesStmt.all(item.id);
-
-        const entry = {
-          id: item.id,
-          scope: 'client',
-          content_id: item.content_id,
-          name: item.name,
-          type: item.type,
-          // youtube のみ 0 をそのまま配信する（0 = 動画の長さぶん再生。クライアント側で解釈）。
-          // それ以外のタイプは従来どおり 0 → スケジュール既定秒数にフォールバック。
-          duration_seconds: item.type === 'youtube'
-            ? item.duration_seconds
-            : (item.duration_seconds > 0 ? item.duration_seconds : clientDefaultDuration),
-          display_order: item.display_order,
-          use_proxy: item.use_proxy === 1,
-          proxy_url: item.proxy_url
-        };
-
-        // 時間帯別ルールがあればクライアント側での判定用に付与する
-        // youtube 以外はルール秒数 0 を既定秒数に丸める（global ブロックと同じ扱い）
-        if (timeRules.length > 0) {
-          entry.time_rules = item.type === 'youtube'
-            ? timeRules
-            : timeRules.map((r) => ({
-                ...r,
-                duration_seconds: r.duration_seconds > 0 ? r.duration_seconds : clientDefaultDuration
-              }));
-        }
-
-        // タイプ別のフィールド設定
-        if (item.type === 'pdf') {
-          // PDF: file_url とページ表示秒数を設定
-          entry.file_url = `${req.app.locals.basePath}/api/player/content/${item.content_id}/file?key=${clientKey}`;
-          entry.pdf_page_duration = item.pdf_page_duration || config.defaults.pdfPageDuration;
-        } else if (item.type === 'pdf_folder') {
-          // PDFフォルダ（SMB共有）: SMB接続情報を配信
-          entry.smb_path = item.smb_path;
-          entry.smb_username = item.smb_username;
-          entry.smb_password = item.smb_password;  // 暗号化されたまま配信
-          entry.first_page_only = item.first_page_only === 1;
-          // 仕様3.4節: first_page_only の値に応じて pdf_page_duration を設定
-          entry.pdf_page_duration = entry.first_page_only ? null : entry.duration_seconds;
-          entry.url = null;
-          entry.file_url = null;
-          entry.use_proxy = false;
-        } else if (item.type === 'youtube') {
-          // YouTube: 視聴 URL をそのまま配信する（video_id 抽出はクライアント側）
-          entry.url = item.url;
-          entry.file_url = null;
-        } else {
-          // Web: url をそのまま設定
-          entry.url = item.url;
-        }
-
-        playlist.push(entry);
-      }
-    }
+    // global → office → client の順に連結する（置換ではなく積み上げ）
+    appendScheduleContents(db, globalSchedule, 'global', playlist, ctx);
+    appendScheduleContents(db, officeSchedule, 'office', playlist, ctx);
+    appendScheduleContents(db, clientSchedule, 'client', playlist, ctx);
 
     res.json({
       version,
@@ -419,6 +391,17 @@ router.get('/content/:id/file', (req, res) => {
  * クライアント端末のハートビートを受信し、last_seen_at を更新する。
  * ダッシュボードで端末の稼働状況を表示するために使用する。
  *
+ * 2026-09-06〜: JSON ボディで再生状態を受け取れるように拡張（任意項目、後方互換維持）。
+ *   - v1.95 以前のクライアントは空ボディ POST（Content-Type すら付かない）。
+ *     express.json() は空ボディを {} にするため、キーが無ければ従来通り last_seen_at だけ更新する。
+ *   - ボディの中身は検証しない（apk_version / screen_index / content_name など、クライアント側の
+ *     項目追加のたびにサーバー改修が要らないようにするため）。playback_state に JSON のまま保存し、
+ *     ダッシュボード側（public/admin/index.html）でパースして表示する。
+ *   - apk_version のみ、一覧表示で使うため列に転記する。
+ *
+ * リクエストボディ（すべて任意）:
+ *   { "apk_version": "1.95", "content_name": "...", "screen_index": 3, "screen_total": 8, ... }
+ *
  * レスポンス (200):
  *   { "status": "ok" }
  */
@@ -427,8 +410,32 @@ router.post('/heartbeat', (req, res) => {
     const db = req.app.locals.db;
     const client = req.client;
 
-    // last_seen_at を現在日時に更新
-    db.prepare('UPDATE clients SET last_seen_at = CURRENT_TIMESTAMP WHERE id = ?').run(client.id);
+    const body = req.body && typeof req.body === 'object' ? req.body : {};
+    const hasState = Object.keys(body).length > 0;
+
+    if (hasState) {
+      // 肥大化・想定外の型で例外を起こさないよう保険をかける（無検証で保存する方針のため）
+      let json;
+      try {
+        json = JSON.stringify(body);
+        if (json.length > 8192) {
+          json = JSON.stringify({ _truncated: true });
+        }
+      } catch (e) {
+        json = null;
+      }
+      const apkVersion = typeof body.apk_version === 'string' ? body.apk_version.slice(0, 32) : null;
+
+      db.prepare(
+        `UPDATE clients SET last_seen_at = CURRENT_TIMESTAMP,
+           playback_state = ?, playback_updated_at = CURRENT_TIMESTAMP,
+           apk_version = COALESCE(?, apk_version)
+         WHERE id = ?`
+      ).run(json, apkVersion, client.id);
+    } else {
+      // 旧クライアント互換: 空ボディなら last_seen_at のみ更新
+      db.prepare('UPDATE clients SET last_seen_at = CURRENT_TIMESTAMP WHERE id = ?').run(client.id);
+    }
 
     res.json({ status: 'ok' });
   } catch (err) {
@@ -447,8 +454,23 @@ router.post('/heartbeat', (req, res) => {
  *
  * レスポンス (200):
  *   { "status": "ok", "path": "screenshots/1.jpg" }
+ *
+ * 2026-09-06〜: multer のエラー（サイズ超過・拡張子拒否）を JSON 400 で返すようにラップする。
+ *   従来は Express 既定のエラーハンドラに落ちて HTML の 500 が返っていたため、無人端末が
+ *   「500 → リトライ」を延々繰り返すことを避ける。
  */
-router.post('/screenshot', screenshotUpload.single('screenshot'), (req, res) => {
+router.post('/screenshot', (req, res, next) => {
+  screenshotUpload.single('screenshot')(req, res, (err) => {
+    if (err) {
+      console.error('スクリーンショットアップロードエラー:', err);
+      const message = (err instanceof multer.MulterError && err.code === 'LIMIT_FILE_SIZE')
+        ? '画像サイズが大きすぎます（最大2MB）'
+        : (err.message || 'アップロードに失敗しました');
+      return res.status(400).json({ error: message });
+    }
+    next();
+  });
+}, (req, res) => {
   try {
     const db = req.app.locals.db;
     const client = req.client;
@@ -457,9 +479,12 @@ router.post('/screenshot', screenshotUpload.single('screenshot'), (req, res) => 
       return res.status(400).json({ error: 'スクリーンショット画像が必要です' });
     }
 
-    // clients テーブルの screenshot_path を更新
+    // clients テーブルの screenshot_path / screenshot_updated_at を更新
+    // screenshot_updated_at はダッシュボードでの鮮度判定（古い画像を今の画面と誤認させない）に使う
     const relativePath = `screenshots/${client.id}.jpg`;
-    db.prepare('UPDATE clients SET screenshot_path = ? WHERE id = ?').run(relativePath, client.id);
+    db.prepare(
+      'UPDATE clients SET screenshot_path = ?, screenshot_updated_at = CURRENT_TIMESTAMP WHERE id = ?'
+    ).run(relativePath, client.id);
 
     res.json({ status: 'ok', path: relativePath });
   } catch (err) {

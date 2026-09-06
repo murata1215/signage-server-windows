@@ -415,6 +415,23 @@ function initDatabase() {
       console.log('マイグレーション: clients.is_dev カラム追加');
     }
 
+    // 既存 DB のマイグレーション: clients テーブルに再生状態・撮影時刻カラムを追加
+    // 2026-09-06〜: ダッシュボードの「画面」列強化（ハートビート再生状態 + スクリーンショット送信）で使用する。
+    //   playback_state        : POST /api/player/heartbeat の JSON ボディをそのまま保存（検証なし、TEXT）
+    //   playback_updated_at   : playback_state を受信した時刻
+    //   apk_version           : playback_state.apk_version をダッシュボード一覧用に列へ転記（routes/player.js 参照）
+    //   screenshot_updated_at : POST /api/player/screenshot でスクリーンショットを保存した時刻（鮮度判定用）
+    // 注意: is_dev と同じ理由で、必ず company_code マイグレーション（テーブル再作成）より後段に置くこと。
+    try {
+      db.prepare("SELECT playback_state FROM clients LIMIT 1").get();
+    } catch (e) {
+      db.exec("ALTER TABLE clients ADD COLUMN playback_state TEXT");
+      db.exec("ALTER TABLE clients ADD COLUMN playback_updated_at DATETIME");
+      db.exec("ALTER TABLE clients ADD COLUMN apk_version TEXT");
+      db.exec("ALTER TABLE clients ADD COLUMN screenshot_updated_at DATETIME");
+      console.log('マイグレーション: clients に再生状態・撮影時刻カラム追加');
+    }
+
     // ============================================================
     // 既存 DB のマイグレーション: contents.type の CHECK 制約に 'youtube' を追加
     // ============================================================
@@ -508,6 +525,125 @@ function initDatabase() {
           throw migErr;
         }
       }
+    }
+
+    // ============================================================
+    // 既存 DB のマイグレーション: schedules に office_id を追加し、
+    // scope の CHECK 制約に 'office' を追加する（拠点別スケジュール対応）
+    // ============================================================
+    // SQLite は ALTER TABLE で CHECK 制約を変更できないため、上記 youtube
+    // マイグレーションと同じ「12-step ALTER TABLE」手順で作り直す。
+    //
+    // 重要（過去バグの再発防止）:
+    //   ALTER TABLE schedules RENAME TO schedules_old は使わない
+    //   （contents で同じ手法を使った際に schedule_contents の FK 参照先が
+    //   書き換わった実障害がある。テーブル名を維持したまま DROP → CREATE する）。
+    //
+    // 冪等性: sqlite_master の DDL に 'office' が含まれていない場合のみ実行する。
+    {
+      const schedulesInfo = db.prepare("SELECT sql FROM sqlite_master WHERE type='table' AND name='schedules'").get();
+      if (schedulesInfo && schedulesInfo.sql && !schedulesInfo.sql.includes("'office'")) {
+        console.log('マイグレーション: schedules.scope の CHECK 制約に office を追加中...');
+
+        // --- Step 1: バックアップ取得（VACUUM INTO はトランザクション外でのみ実行可） ---
+        const backupDir = path.join(path.dirname(config.dbPath), 'backups');
+        if (!fs.existsSync(backupDir)) {
+          fs.mkdirSync(backupDir, { recursive: true });
+        }
+        const ts2 = new Date();
+        const stamp2 = ts2.getFullYear() +
+          String(ts2.getMonth() + 1).padStart(2, '0') +
+          String(ts2.getDate()).padStart(2, '0') + '-' +
+          String(ts2.getHours()).padStart(2, '0') +
+          String(ts2.getMinutes()).padStart(2, '0') +
+          String(ts2.getSeconds()).padStart(2, '0');
+        const backupPath2 = path.join(backupDir, `database-${stamp2}-schedules-office.sqlite`);
+        const backupSqlPath2 = backupPath2.replace(/\\/g, '/').replace(/'/g, "''");
+        db.exec(`VACUUM INTO '${backupSqlPath2}'`);
+        console.log(`  バックアップ作成: ${backupPath2}`);
+
+        // --- Step 2: FK を OFF（トランザクション内では PRAGMA foreign_keys が効かない）---
+        // ON のまま DROP TABLE schedules すると ON DELETE CASCADE で
+        // schedule_contents の行が消えてしまうため必ず OFF にする。
+        db.exec('PRAGMA foreign_keys=OFF');
+        db.exec('BEGIN TRANSACTION');
+        try {
+          // --- Step 3: 既存データを TEMP テーブルに退避 ---
+          db.exec('CREATE TEMP TABLE _bak_schedules_office AS SELECT * FROM schedules');
+
+          // --- Step 4: schedules を作り直す（テーブル名は維持）---
+          db.exec('DROP TABLE schedules');
+          db.exec(`CREATE TABLE schedules (
+            id              INTEGER PRIMARY KEY AUTOINCREMENT,
+            company_code    TEXT    NOT NULL,
+            scope           TEXT    NOT NULL CHECK(scope IN ('global', 'office', 'client')),
+            office_id       INTEGER,
+            client_id       INTEGER,
+            play_start_time TEXT    NOT NULL,
+            play_end_time   TEXT    NOT NULL,
+            default_duration INTEGER DEFAULT 30,
+            is_active       INTEGER DEFAULT 1,
+            version         INTEGER DEFAULT 1,
+            updated_at      DATETIME DEFAULT CURRENT_TIMESTAMP,
+            FOREIGN KEY (client_id) REFERENCES clients(id) ON DELETE CASCADE,
+            FOREIGN KEY (office_id) REFERENCES offices(id) ON DELETE CASCADE
+          )`);
+
+          // --- Step 5: データ復元（列名を明示。SELECT * は使わない。office_id は既存行には無いので NULL）---
+          db.exec(`INSERT INTO schedules (id, company_code, scope, office_id, client_id, play_start_time,
+                    play_end_time, default_duration, is_active, version, updated_at)
+                   SELECT id, company_code, scope, NULL, client_id, play_start_time,
+                    play_end_time, default_duration, is_active, version, updated_at
+                   FROM _bak_schedules_office`);
+          db.exec('DROP TABLE _bak_schedules_office');
+
+          // --- Step 6: インデックス再作成 ---
+          db.exec('CREATE INDEX IF NOT EXISTS idx_schedules_company ON schedules(company_code)');
+          db.exec('CREATE INDEX IF NOT EXISTS idx_schedules_scope_client ON schedules(scope, client_id)');
+
+          // --- Step 7: FK 整合性チェック（1行でも返ったら中止）---
+          const fkErrors2 = db.prepare('PRAGMA foreign_key_check').all();
+          if (fkErrors2.length > 0) {
+            db.exec('ROLLBACK');
+            db.exec('PRAGMA foreign_keys=ON');
+            console.error('  foreign_key_check エラー:', fkErrors2);
+            throw new Error(`FK 整合性エラーのためロールバックしました。バックアップ: ${backupPath2}`);
+          }
+
+          db.exec('COMMIT');
+          db.exec('PRAGMA foreign_keys=ON');
+          console.log('マイグレーション完了: schedules.scope に office を追加（schedule_contents は無変更）');
+        } catch (migErr) {
+          try { db.exec('ROLLBACK'); } catch { /* 既にロールバック済み */ }
+          db.exec('PRAGMA foreign_keys=ON');
+          console.error('マイグレーションエラー（schedules.scope office 追加）:', migErr);
+          console.error(`バックアップから復旧できます: ${backupPath2}`);
+          throw migErr;
+        }
+      }
+    }
+
+    // schedules テーブル: scope + office_id での検索（拠点別スケジュール取得時）
+    // ※ office_id 追加マイグレーションの後段に置くこと（前段だと no such column になる）
+    db.exec('CREATE INDEX IF NOT EXISTS idx_schedules_scope_office ON schedules(scope, office_id)');
+    // 1拠点1スケジュールを DB レベルで保証する部分 UNIQUE インデックス
+    db.exec(`CREATE UNIQUE INDEX IF NOT EXISTS ux_schedules_office_unique
+             ON schedules(company_code, office_id) WHERE scope='office' AND office_id IS NOT NULL`);
+
+    // 既存 DB のマイグレーション: clients テーブルにスケジュール版数ラチェット用カラムを追加
+    // 2026-09-06〜: 拠点別スケジュール対応で、拠点移動・スケジュール無効化/削除などにより
+    // player.js が計算する version（global+office+client の合算）が減少しうるようになった。
+    // Android プレイヤーは version の比較演算子が != か > か不明なため、減少すると
+    // 端末が二度と更新を取得しなくなる恐れがある（既存の潜在バグでもある）。
+    //   schedule_epoch  : version 減少を検知した際に加算するオフセット
+    //   served_version  : 直近で配信した version の最大値（フロア）
+    // 注意: is_dev と同じ理由で、必ず company_code マイグレーション（テーブル再作成）より後段に置くこと。
+    try {
+      db.prepare("SELECT schedule_epoch FROM clients LIMIT 1").get();
+    } catch (e) {
+      db.exec("ALTER TABLE clients ADD COLUMN schedule_epoch INTEGER NOT NULL DEFAULT 0");
+      db.exec("ALTER TABLE clients ADD COLUMN served_version INTEGER NOT NULL DEFAULT 0");
+      console.log('マイグレーション: clients に schedule_epoch / served_version カラム追加');
     }
 
     // admin ユーザーのパスワードを bcrypt でハッシュ化

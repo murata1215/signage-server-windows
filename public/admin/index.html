@@ -47,11 +47,12 @@
               <th>営業所</th>
               <th>状態</th>
               <th>最終通信</th>
+              <th>再生中</th>
               <th>画面</th>
             </tr>
           </thead>
           <tbody id="clients-table">
-            <tr><td colspan="5" class="loading">読み込み中...</td></tr>
+            <tr><td colspan="6" class="loading">読み込み中...</td></tr>
           </tbody>
         </table>
       </div>
@@ -103,7 +104,7 @@
         const tbody = document.getElementById('clients-table');
 
         if (clientsData.clients.length === 0) {
-          tbody.innerHTML = '<tr><td colspan="5" class="text-center">端末が登録されていません</td></tr>';
+          tbody.innerHTML = '<tr><td colspan="6" class="text-center">端末が登録されていません</td></tr>';
           return;
         }
 
@@ -119,10 +120,31 @@
 
           const officeName = officeMap[client.office_id] || '不明';
 
-          const cacheBuster = Date.now();
-          const screenshotHtml = client.screenshot_path
-            ? `<img src="${BASE_PATH}/api/screenshots/${client.id}?t=${cacheBuster}" class="screenshot-thumb" alt="画面" onclick="showScreenshotModal(${client.id})">`
-            : '<div class="screenshot-placeholder">No Image</div>';
+          const playback = parsePlaybackState(client.playback_state);
+          const playbackHtml = renderPlaybackCell(playback);
+
+          // 画面種別ごとにプレースホルダの文言を出し分ける
+          // （youtube は撮影しても黒画像になるため、送信自体をしない設計。故障と誤解されないよう明示する）
+          let screenshotHtml;
+          if (client.screenshot_path) {
+            const staleThresholdMs = 10 * 60 * 1000;
+            const updatedAt = client.screenshot_updated_at;
+            const isStale = updatedAt &&
+              (Date.now() - new Date(updatedAt + 'Z').getTime()) > staleThresholdMs;
+            // キャッシュバスターに撮影時刻を使う（Cache-Control: max-age=30 を活かし、
+            // 更新があったときだけ再取得させる。毎回 Date.now() だと常に再ダウンロードしてしまう）
+            const cacheBuster = encodeURIComponent(updatedAt || client.id);
+            screenshotHtml = `
+              <img src="${BASE_PATH}/api/screenshots/${client.id}?t=${cacheBuster}"
+                   class="screenshot-thumb${isStale ? ' stale' : ''}" alt="画面"
+                   onclick="showScreenshotModal(${client.id})">
+              <span class="screenshot-updated-at${isStale ? ' stale' : ''}">${timeAgo(updatedAt)}</span>
+            `;
+          } else if (playback && playback.content_type === 'youtube') {
+            screenshotHtml = '<div class="screenshot-placeholder">動画は取得不可</div>';
+          } else {
+            screenshotHtml = '<div class="screenshot-placeholder">未受信</div>';
+          }
 
           return `
             <tr>
@@ -130,6 +152,7 @@
               <td>${escapeHtml(officeName)}</td>
               <td>${statusBadge}</td>
               <td>${timeAgo(client.last_seen_at)}</td>
+              <td>${playbackHtml}</td>
               <td>${screenshotHtml}</td>
             </tr>
           `;
@@ -137,6 +160,57 @@
       } catch (err) {
         console.error('ダッシュボード読み込みエラー:', err);
       }
+    }
+
+    /**
+     * ハートビートで受信した再生状態(JSON文字列)を安全にパースする。
+     * クライアント側の項目追加でサーバー改修が不要な設計のため、サーバーは中身を検証していない。
+     * 想定外の型・壊れたJSONでも表全体の描画を止めないよう、失敗時は null を返す。
+     * @param {string|null} raw - clients.playback_state の生値
+     * @returns {object|null}
+     */
+    function parsePlaybackState(raw) {
+      if (!raw) return null;
+      try {
+        const parsed = JSON.parse(raw);
+        return (parsed && typeof parsed === 'object') ? parsed : null;
+      } catch (err) {
+        return null;
+      }
+    }
+
+    /**
+     * 「再生中」列のセル内容を組み立てる。
+     * @param {object|null} playback - parsePlaybackState() の戻り値
+     * @returns {string} HTML 文字列
+     */
+    function renderPlaybackCell(playback) {
+      if (!playback) return '<span class="playback-info">-</span>';
+
+      const mainParts = [];
+      if (playback.content_name) {
+        mainParts.push(escapeHtml(String(playback.content_name)));
+      } else if (playback.content_type) {
+        mainParts.push(escapeHtml(String(playback.content_type)));
+      }
+      if (Number.isFinite(playback.screen_index) && Number.isFinite(playback.screen_total)) {
+        mainParts.push(`(${playback.screen_index}/${playback.screen_total})`);
+      }
+      if (Number.isFinite(playback.pdf_page) && Number.isFinite(playback.pdf_total)) {
+        mainParts.push(`P.${playback.pdf_page}/${playback.pdf_total}`);
+      }
+      const mainLine = mainParts.length > 0 ? mainParts.join(' ') : '-';
+
+      // ツールチップに詳細情報（版数・プロキシ状態・クラッシュ情報等）をまとめる
+      const detailLines = [];
+      if (playback.apk_version) detailLines.push(`APK: ${playback.apk_version}`);
+      if (playback.schedule_version !== undefined) detailLines.push(`スケジュール版数: ${playback.schedule_version}`);
+      if (playback.webview_version) detailLines.push(`WebView: ${playback.webview_version}`);
+      if (playback.proxy_state) detailLines.push(`プロキシ: ${playback.proxy_state}`);
+      if (playback.crash_count) detailLines.push(`クラッシュ回数: ${playback.crash_count}`);
+      const title = escapeHtml(detailLines.join('\n'));
+
+      return `<span class="playback-info" title="${title}">${mainLine}</span>`;
     }
 
     /**

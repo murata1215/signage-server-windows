@@ -77,7 +77,9 @@ app.locals.db = db;
 app.use(express.json());
 
 // URL エンコードされたフォームデータのパース
-app.use(express.urlencoded({ extended: false }));
+// limit を既定の 100kb から引き上げているのは、HENNGE One SAML SSO の ACS
+// （POST /api/auth/sso/acs）が受け取る SAMLResponse が Base64 で数十〜百数十 KB になりうるため。
+app.use(express.urlencoded({ extended: false, limit: '2mb' }));
 
 // セッション管理
 app.use(session({
@@ -148,9 +150,29 @@ if (config.oracle.enabled) {
 }
 
 /**
+ * HENNGE One SAML SSO ログイン API（既存の username/password ログインと併用）
+ * config/sso.json が未配置（= config.sso.enabled === false）の環境ではルート自体を
+ * マウントしない。既存のパスワードログイン（routes/auth.js）には一切影響しない。
+ */
+if (config.sso.enabled) {
+  const ssoRoutes = require('./routes/sso');
+  app.use(`${BASE_PATH}/api/auth/sso`, ssoRoutes);
+  console.log('HENNGE SSO API: 有効（config/sso.json を検出）');
+} else {
+  console.log('HENNGE SSO API: 無効（config/sso.json 未配置のためルート未マウント）');
+}
+
+/**
  * スクリーンショット配信 API（管理画面用）
  * GET {BASE_PATH}/api/screenshots/:clientId
  * セッション認証で保護。ダッシュボードのサムネイル表示に使用する。
+ *
+ * 2026-09-06〜: 会社・拠点のスコープ検証を追加。
+ *   従来は requireAuth（ログイン済みかどうか）のみで、clientId さえ分かれば他社・他拠点の
+ *   端末画面も取得できてしまっていた（routes/clients.js:69-75 の一覧絞り込みと不整合）。
+ *   スクリーンショット送信（POST /api/player/screenshot）を Android クライアントが使い始め、
+ *   実画像が流れるとマルチテナント越境になるため、一覧 API と同じ条件をここでも適用する。
+ *   存在の有無を漏らさないため、権限不足も未存在も同じ 404 を返す。
  */
 const { requireAuth } = require('./middleware/auth');
 app.get(`${BASE_PATH}/api/screenshots/:clientId`, requireAuth, (req, res) => {
@@ -159,6 +181,14 @@ app.get(`${BASE_PATH}/api/screenshots/:clientId`, requireAuth, (req, res) => {
   if (!/^\d+$/.test(clientId)) {
     return res.status(400).json({ error: '無効な端末IDです' });
   }
+
+  const user = req.session.user;
+  const client = db.prepare('SELECT company_code, office_id FROM clients WHERE id = ?').get(clientId);
+  if (!client || client.company_code !== user.company_code ||
+      (user.role === 'branch' && client.office_id !== user.office_id)) {
+    return res.status(404).json({ error: 'スクリーンショットがありません' });
+  }
+
   const filePath = path.join(config.uploadDir, 'screenshots', `${clientId}.jpg`);
   if (!fs.existsSync(filePath)) {
     return res.status(404).json({ error: 'スクリーンショットがありません' });

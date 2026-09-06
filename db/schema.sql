@@ -61,6 +61,10 @@ CREATE TABLE IF NOT EXISTS clients (
   is_dev          INTEGER NOT NULL DEFAULT 0,                -- Android APK 更新チャネル（1=dev, 0=prod）
   last_seen_at    DATETIME,                                 -- 最終通信日時（ハートビートで更新）
   screenshot_path TEXT,                                     -- 最新スクリーンショットのファイルパス
+  screenshot_updated_at DATETIME,                           -- スクリーンショットの撮影（受信）日時（2026-09-06〜、鮮度判定用）
+  playback_state  TEXT,                                     -- ハートビート JSON ボディをそのまま保存（2026-09-06〜、未検証・任意項目）
+  playback_updated_at DATETIME,                             -- playback_state を受信した日時（2026-09-06〜）
+  apk_version     TEXT,                                     -- playback_state.apk_version を一覧表示用に転記（2026-09-06〜）
   created_at      DATETIME DEFAULT CURRENT_TIMESTAMP,       -- 作成日時
   FOREIGN KEY (office_id) REFERENCES offices(id) ON DELETE CASCADE
 );
@@ -90,13 +94,15 @@ CREATE TABLE IF NOT EXISTS contents (
 -- ============================================================
 -- schedules テーブル: スケジュール定義
 -- ============================================================
--- コンテンツの再生スケジュール。2つのスコープがある:
+-- コンテンツの再生スケジュール。3つのスコープがある:
 --   global : 全社共通スケジュール（会社ごとに1件）
+--   office : 拠点別スケジュール（拠点ごとに1件、2026-09-06〜）
 --   client : 端末個別スケジュール（端末ごとに1件）
 CREATE TABLE IF NOT EXISTS schedules (
   id              INTEGER PRIMARY KEY AUTOINCREMENT,
   company_code    TEXT    NOT NULL,                          -- 会社コード（2桁）
-  scope           TEXT    NOT NULL CHECK(scope IN ('global', 'client')),  -- スコープ
+  scope           TEXT    NOT NULL CHECK(scope IN ('global', 'office', 'client')),  -- スコープ
+  office_id       INTEGER,                                   -- scope='office' の場合の対象拠点
   client_id       INTEGER,                                   -- scope='client' の場合の対象端末
   play_start_time TEXT    NOT NULL,                          -- 再生開始時刻（例: "07:00"）
   play_end_time   TEXT    NOT NULL,                          -- 再生終了時刻（例: "20:00"）
@@ -104,7 +110,8 @@ CREATE TABLE IF NOT EXISTS schedules (
   is_active       INTEGER DEFAULT 1,                         -- 有効/無効フラグ
   version         INTEGER DEFAULT 1,                         -- 変更検知用バージョン番号
   updated_at      DATETIME DEFAULT CURRENT_TIMESTAMP,        -- 更新日時
-  FOREIGN KEY (client_id) REFERENCES clients(id) ON DELETE CASCADE
+  FOREIGN KEY (client_id) REFERENCES clients(id) ON DELETE CASCADE,
+  FOREIGN KEY (office_id) REFERENCES offices(id) ON DELETE CASCADE
 );
 
 -- ============================================================
@@ -152,6 +159,11 @@ CREATE INDEX IF NOT EXISTS idx_clients_office_id ON clients(office_id);
 
 -- schedules テーブル: scope + client_id での検索（スケジュール取得時）
 CREATE INDEX IF NOT EXISTS idx_schedules_scope_client ON schedules(scope, client_id);
+
+-- schedules テーブル: scope + office_id でのインデックス（拠点別スケジュール取得時）
+-- ※ office_id は 2026-09-06〜 の新規カラムのため、既存 DB 向けの CREATE INDEX は
+--    db/init.js のマイグレーション内（office_id 追加と同じブロック）で作成する
+--    （ここに書くと既存 DB でマイグレーション前に実行され no such column エラーになる）
 
 -- schedule_contents テーブル: schedule_id での検索（スケジュール詳細取得時）
 CREATE INDEX IF NOT EXISTS idx_schedule_contents_schedule ON schedule_contents(schedule_id);

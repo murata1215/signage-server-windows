@@ -646,7 +646,7 @@ tbody tr:hover {
   transform: scale(1.05);
 }
 
-/* 画像なし時のプレースホルダー: グレーのボックスに「No Image」表示 */
+/* 画像なし時のプレースホルダー: グレーのボックスに文言表示（未受信 / 動画は取得不可 等） */
 .screenshot-placeholder {
   width: 120px;
   height: 68px;
@@ -658,4 +658,33 @@ tbody tr:hover {
   justify-content: center;
   font-size: 11px;
   color: #9ca3af;
+  text-align: center;
+  padding: 4px;
+}
+
+/* 2026-09-06〜: 撮影から10分以上経過したサムネイルを半透明にして、
+   停止端末の古い画面を「今の画面」と誤読させないようにする */
+.screenshot-thumb.stale {
+  opacity: 0.4;
+}
+
+/* サムネイル下に添える撮影時刻。鮮度が古い場合は警告色にする */
+.screenshot-updated-at {
+  display: block;
+  font-size: 10px;
+  color: #9ca3af;
+  margin-top: 2px;
+  text-align: center;
+}
+.screenshot-updated-at.stale {
+  color: #dc2626;
+}
+
+/* 2026-09-06〜: ダッシュボード「再生中」列。ハートビートで受信した再生状態(JSON)を表示する */
+.playback-info {
+  font-size: 12px;
+  line-height: 1.4;
+  color: #111827;
+  max-width: 220px;
+  display: inline-block;
 }
