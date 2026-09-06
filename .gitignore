@@ -12,6 +12,9 @@ db/backups/
 scripts/*.log
 .devrelay-output-history/
 
-# 環境ごとの秘密情報・接続設定（.env.example / config/sync.example.json はコミットする）
+# 環境ごとの秘密情報・接続設定（.env.example / config/sync.example.json / config/sso.example.json はコミットする）
 .env
 config/sync.json
+config/sso.json
+config/*.cer
+config/*.pem

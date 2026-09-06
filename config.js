@@ -13,6 +13,9 @@
  *   - SIGNAGE_DEFAULT_COMPANY_CODE: このサーバー（お客様）のデフォルト会社コード
  *   - MEBIUS_ORACLE_PASSWORD: MEBIUS Oracle 接続パスワード（接続情報・SQL は config/sync.json）
  *   - ANDROID_APK_SOURCE_URL: Android APK OTA 配信元の上書き（未設定なら現行 GitHub）
+ *
+ * HENNGE One SAML SSO 設定は環境変数ではなく config/sso.json（gitignore 対象、
+ * config/sso.example.json がテンプレート）に外出しする。config/sync.json と同じパターン。
  */
 
 const path = require('path');
@@ -115,6 +118,97 @@ function loadOracleConfig() {
   };
 }
 
+// ============================================================
+// HENNGE One SAML SSO 設定の読み込み（config/sso.json）
+// ============================================================
+// IdP 接続情報・SP 情報・許可する会社コードはお客様ごとに異なるため、
+// コード変更なしで差し替えられるよう config/sso.json（gitignore 対象）に外出しする。
+// テンプレートは config/sso.example.json を参照。
+// 未配置・不備がある場合は enabled=false となり、server.js が routes/sso.js を
+// マウントしない（config/sync.json と同じパターン）。
+const SSO_CONFIG_PATH = path.join(__dirname, 'config', 'sso.json');
+
+function loadSsoConfig() {
+  const disabled = {
+    enabled: false,
+    idp: { entryPoint: null, issuer: null, cert: null },
+    sp: { issuer: null, acsUrl: null },
+    identifierFormat: null,
+    allowedEmailDomains: [],
+    allowedCompanyCodes: []
+  };
+
+  if (!fs.existsSync(SSO_CONFIG_PATH)) {
+    // 未配置 = HENNGE SSO を使わない環境（正常な状態）
+    return disabled;
+  }
+
+  let raw;
+  try {
+    raw = JSON.parse(fs.readFileSync(SSO_CONFIG_PATH, 'utf8'));
+  } catch (e) {
+    console.warn(`[config] config/sso.json の解析に失敗しました。SSO を無効化します: ${e.message}`);
+    return disabled;
+  }
+
+  if (raw.enabled === false) {
+    return disabled;
+  }
+
+  const idp = raw.idp || {};
+  const sp = raw.sp || {};
+  // allowedCompanyCodes は必須（1件以上）。HENNGE 側には同一社員コードが会社コード違いで
+  // 複数存在するため、これが空だと他社ユーザーが誤ってログインできる恐れがある。
+  const allowedCompanyCodes = Array.isArray(raw.allowedCompanyCodes) ? raw.allowedCompanyCodes : [];
+  const allowedEmailDomains = Array.isArray(raw.allowedEmailDomains) ? raw.allowedEmailDomains : [];
+
+  const valid =
+    typeof idp.entryPoint === 'string' && idp.entryPoint &&
+    typeof idp.issuer === 'string' && idp.issuer &&
+    typeof idp.certFile === 'string' && idp.certFile &&
+    typeof sp.issuer === 'string' && sp.issuer &&
+    typeof sp.acsUrl === 'string' && sp.acsUrl &&
+    allowedCompanyCodes.length > 0;
+
+  if (!valid) {
+    console.warn(
+      '[config] config/sso.json の必須項目（idp.entryPoint/issuer/certFile, sp.issuer/acsUrl, ' +
+      'allowedCompanyCodes(1件以上)）が不足しています。SSO を無効化します。'
+    );
+    return disabled;
+  }
+
+  const certPath = path.isAbsolute(idp.certFile) ? idp.certFile : path.join(__dirname, idp.certFile);
+  if (!fs.existsSync(certPath)) {
+    console.warn(`[config] config/sso.json の idp.certFile（${idp.certFile}）が見つかりません。SSO を無効化します。`);
+    return disabled;
+  }
+
+  let cert;
+  try {
+    cert = fs.readFileSync(certPath, 'utf8');
+  } catch (e) {
+    console.warn(`[config] idp.certFile の読み込みに失敗しました。SSO を無効化します: ${e.message}`);
+    return disabled;
+  }
+
+  return {
+    enabled: true,
+    idp: {
+      entryPoint: idp.entryPoint,
+      issuer: idp.issuer,
+      cert
+    },
+    sp: {
+      issuer: sp.issuer,
+      acsUrl: sp.acsUrl
+    },
+    identifierFormat: raw.identifierFormat || 'urn:oasis:names:tc:SAML:1.1:nameid-format:emailAddress',
+    allowedEmailDomains,
+    allowedCompanyCodes
+  };
+}
+
 module.exports = {
   /** サーバーポート番号 */
   port: process.env.PORT || 3001,
@@ -156,6 +250,13 @@ module.exports = {
    * routes/sync.js のルート自体がマウントされない（server.js 参照）。
    */
   oracle: loadOracleConfig(),
+
+  /**
+   * HENNGE One SAML SSO 設定（config/sso.json から読み込む）。
+   * 同ファイルが存在しない・不備がある場合は enabled=false となり、
+   * routes/sso.js のルート自体がマウントされない（server.js 参照）。
+   */
+  sso: loadSsoConfig(),
 
   /** Android APK OTA 配信元の上書き（未設定なら scripts/sync-android-apk.ps1 の既定 GitHub URL を使用） */
   androidApkSourceUrl: process.env.ANDROID_APK_SOURCE_URL || null,

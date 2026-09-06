@@ -37,6 +37,16 @@
           </button>
         </div>
       </form>
+
+      <!-- HENNGE One SSO ログイン導線。
+           config/sso.json が未配置のサーバーでは /api/auth/sso/status が 404 になるため、
+           JS 側でボタンを非表示にする（デフォルトは hidden）。 -->
+      <div id="sso-section" class="hidden" style="margin-top: 16px;">
+        <div style="text-align: center; color: #888; font-size: 12px; margin: 12px 0;">または</div>
+        <button type="button" id="sso-login-btn" class="btn btn-secondary" style="width: 100%; justify-content: center;">
+          HENNGE One でログイン
+        </button>
+      </div>
     </div>
   </div>
 
@@ -67,6 +77,50 @@
         errorEl.classList.remove('hidden');
       }
     });
+
+    /**
+     * HENNGE One SSO ログインボタン。
+     * fetch ではなくトップレベル遷移にする（fetch だと IdP へのリダイレクトを追えないため）。
+     */
+    document.getElementById('sso-login-btn').addEventListener('click', () => {
+      window.location.href = `${BASE_PATH}/api/auth/sso/login`;
+    });
+
+    /**
+     * SSO エラーメッセージの日本語対応表
+     * routes/sso.js が ?sso_error=<reason> を付けてこの画面にリダイレクトしてくる。
+     */
+    const SSO_ERROR_MESSAGES = {
+      not_registered: 'このアカウントはサイネージ管理システムに登録されていません。管理者にお問い合わせください。',
+      invalid_company: 'このアカウントはこのサイネージ管理システムの対象会社ではありません。',
+      invalid_domain: '許可されていないメールドメインです。',
+      invalid_format: 'アカウント情報の形式が不正です。管理者にお問い合わせください。',
+      invalid_assertion: 'HENNGE One からの認証情報の検証に失敗しました。もう一度お試しください。',
+      no_nameid: 'HENNGE One からユーザー情報を取得できませんでした。',
+      request_failed: 'HENNGE One への接続に失敗しました。しばらくしてから再度お試しください。',
+      session: 'セッションの作成に失敗しました。もう一度お試しください。'
+    };
+
+    // URL の ?sso_error=... を読んでエラーメッセージを表示する
+    (() => {
+      const params = new URLSearchParams(window.location.search);
+      const ssoError = params.get('sso_error');
+      if (ssoError) {
+        const errorEl = document.getElementById('error-message');
+        errorEl.textContent = SSO_ERROR_MESSAGES[ssoError] || 'HENNGE One ログインに失敗しました。';
+        errorEl.classList.remove('hidden');
+      }
+    })();
+
+    // SSO が有効なサーバーかどうかを確認し、有効な場合のみボタンを表示する
+    (async () => {
+      try {
+        await api.get('/api/auth/sso/status');
+        document.getElementById('sso-section').classList.remove('hidden');
+      } catch {
+        // SSO 未設定（404 等）: ボタンは非表示のまま
+      }
+    })();
 
     // 既にログイン済みの場合はダッシュボードにリダイレクト
     (async () => {

@@ -13,6 +13,7 @@
     "pm2:logs": "pm2 logs signage-server"
   },
   "dependencies": {
+    "@node-saml/node-saml": "^5.1.0",
     "bcrypt": "^5.x",
     "better-sqlite3": "^11.x",
     "dotenv": "^17.4.2",

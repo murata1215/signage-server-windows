@@ -1,0 +1,41 @@
+{
+  "_comment": [
+    "HENNGE One（Access Control）SAML 2.0 SSO の設定テンプレート。",
+    "このファイルをコピーして config/sso.json を作成する（config/sso.json は .gitignore 対象）。",
+    "  cp config/sso.example.json config/sso.json",
+    "",
+    "idp.certFile は HENNGE One 管理画面（システム > サービスプロバイダー設定）で",
+    "SP を登録した際に表示される X.509 証明書（-----BEGIN CERTIFICATE----- ... -----END CERTIFICATE-----）を",
+    "そのままファイルとして保存したもの。パスは config.js からの相対パスまたは絶対パス。",
+    "",
+    "allowedCompanyCodes は必須（1件以上）。HENNGE 側には同一の社員コードが会社コード違いで",
+    "複数存在するため（例: 05097010 / 30097010 / 88097010 が別人）、これを空にすると",
+    "他社の同一社員コードのユーザーが誤ってログインできる恐れがある。このサーバーが担当する",
+    "会社コードのみを列挙すること。",
+    "",
+    "HENNGE 側に登録する値（このサーバーの情報）:",
+    "  ACS URL     : https://<公開ホスト><BASE_PATH>/api/auth/sso/acs",
+    "  SP Entity ID: https://<公開ホスト><BASE_PATH>",
+    "  Name ID     : ログインID (UPN)",
+    "  Name ID Format: emailAddress",
+    "  Binding     : HTTP-POST",
+    "  署名アルゴリズム: RSA-SHA256"
+  ],
+
+  "enabled": true,
+
+  "idp": {
+    "entryPoint": "https://ap.ssso.hdems.com/portal/<テナントID>/saml/sso",
+    "issuer": "https://ap.ssso.hdems.com/portal/<テナントID>",
+    "certFile": "config/hennge-idp.cer"
+  },
+
+  "sp": {
+    "issuer": "https://service.internal.atg.co.jp/tsinternal/signage-server-windows",
+    "acsUrl": "https://service.internal.atg.co.jp/tsinternal/signage-server-windows/api/auth/sso/acs"
+  },
+
+  "identifierFormat": "urn:oasis:names:tc:SAML:1.1:nameid-format:emailAddress",
+  "allowedEmailDomains": ["sso.atg.co.jp"],
+  "allowedCompanyCodes": ["05"]
+}
