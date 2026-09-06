@@ -2,6 +2,52 @@
 
 ## Recent Changes
 
+### 2026-09-06: 本番反映（DB移行 + PM2再起動）— 拠点別スケジュール機能 + ダッシュボード強化 + SSO を有効化
+
+下記2エントリ（拠点別スケジュール／ダッシュボード可視化強化）は隔離環境で検証済みのまま
+未反映だったが、**当日夜間の毎日03:00自動OS再起動でPM2が新コード（既にディスク上に存在、
+`routes/player.js`15:18更新等）を未移行DBに対して起動してしまい、`/api/player/schedule`
+（`served_version`列なし）・`/api/player/heartbeat`（`playback_state`列なし）が
+全端末で`no such column`エラーになる**ことが判明したため、同日中に本番反映を実施した。
+プランは `C:\Users\Administrator\.claude\plans\gentle-zooming-candle.md` に全文保存済み。
+
+**手順と結果:**
+1. 稼働4台（`dt-astbx5-01`〜`04`）の `GET /api/player/schedule` レスポンスを
+   `.devrelay-output/before-deploy/` に事前採取（version: 59/8/9/32）
+2. 作業ツリーに混在していた3機能（SSO・ダッシュボード強化・拠点別スケジュール）を
+   ローカルコミット3件に分割（push はしない）: `c7ddc86`（SSO）→ `826d787`
+   （ダッシュボード強化）→ `f522495`（拠点別スケジュール）
+3. `pm2 stop signage-server`（16:33:39、WALがチェックポイントされ database.sqlite に統合）
+4. `VACUUM INTO` で手動バックアップ `db/backups/pre-office-deploy-20260906-163616.sqlite`
+   を作成し、行数（offices88/users1483/clients5/contents36/schedules6/
+   schedule_contents38/time_rules0）と `integrity_check=ok` を確認
+5. `npm run db:init` 実行。想定通り3ブロックのみ発火（clients再生状態4列 →
+   schedules.scope CHECK拡張+office_id追加（12ステップ、自動バックアップ
+   `database-20260906-163638-schedules-office.sqlite`も作成）→ clientsラチェット2列）。
+   `ユーザー数: 1483` / `スケジュール数: 6` を確認（seedのadminパスワード非初期化・
+   globalスケジュール重複防止が機能）
+6. 移行後DBを起動前に検証: 行数完全一致・`foreign_key_check`0件・`integrity_check=ok`・
+   `schedules`DDLに`'office'`とFK追加・`clients`に6列追加（既存行はNULL/0）・
+   既存schedules全行の値とoffice_id(NULL)が不変・admin password_hashがバックアップと
+   完全一致・新インデックス（`idx_schedules_scope_office`/`ux_schedules_office_unique`）
+   存在、を全て確認してから `pm2 start signage-server`
+7. **本番ゼロ差分の証明**: 稼働4台の`GET /api/player/schedule`を再取得し、Step1の
+   事前採取分と `diff` — 差分は`server_time`（経過時間による当然の差）のみで、
+   `version`（59/8/9/32）・`playlist`・`scope`フィールドは完全一致。
+   `served_version`が各端末で初回ポーリング時にversionと同値で記録され`schedule_epoch`は
+   0のまま。停止前後で実機の`last_seen_at`が継続的に進行（07:37→07:38 UTC）し、
+   空ボディheartbeatの後方互換が本番で機能していることを確認。`pm2 logs`にエラーなし
+   （既存のMemoryStore警告のみ、無関係）
+
+**やらなかったこと（プラン通り）:** 拠点別スケジュールの実データ作成（特に稼働5台が
+所属する`office_id=77`）はしない。端末の`office_id`実更新もしない（version変化を
+避けるため）。`git push`はしない。`config/sso.json`は配置していない
+（HENNGE SSOはルート自体マウントされないまま、コードのみ本番入り）。
+
+**ダウンタイム:** 実測 約3分（16:33:39停止〜16:37:11起動完了。目標60秒に対し
+git 3コミット分割・手動バックアップの検証作業に時間がかかったため超過したが、
+端末はキャッシュ済みコンテンツの表示を継続していたため実害なし）。
+
 ### 2026-09-06: 拠点別スケジュール（scope='office'）対応 + 端末の拠点再割り当て
 
 ユーザー要望「端末を拠点に割り当て、拠点ごとに再生プログラムが再生できるように全体設定、
@@ -85,11 +131,10 @@ gentle-zooming-candle.md` に保存済み（設計判断 D1〜D6・地雷ポイ�
 - 管理画面回帰: index/clients/schedule/contents/offices/users の全admin画面が200、
   既存の global/client スケジュールAPI・contents一覧・offices一覧が従来通り動作することを確認
 
-**本番への適用は未実施（重要）:** `npm run db:init` を本番DBに対して実行する作業は今回
-含まれていない。稼働中の SQLite（PM2 `signage-server`、port 3001、実機5台が常時ポーリング中）
-に対して `DROP TABLE` を含む移行を安全に行うには PM2 停止を伴う別途のデプロイ手順が必要なため。
-**次回セッションでこの機能を有効化する際は、PM2 停止 → `npm run db:init` → `PRAGMA
-foreign_key_check`/`integrity_check` 確認 → PM2 起動、の順で実施すること。**
+**本番への適用は実施済み（2026-09-06 16:33〜16:37、下記エントリ参照）。** 当初は
+「次回セッションで有効化」としていたが、同日夜間の自動OS再起動（毎日03:00）により
+新コード（既にディスク上に存在）が未移行DBに対して起動し全端末が500エラーになる
+リスクが判明したため、同日中にデプロイを完了した。
 
 **変更ファイル:** `db/init.js` / `db/schema.sql` / `routes/player.js` / `routes/schedules.js` /
 `routes/clients.js` / `routes/offices.js` / `public/admin/schedule.html` /
