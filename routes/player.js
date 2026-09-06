@@ -103,9 +103,12 @@ function authenticateClient(req, res, next) {
 router.get('/unassigned-clients', (req, res) => {
   try {
     const db = req.app.locals.db;
+    // マルチテナント越境防止: このサーバーの会社コード（SIGNAGE_DEFAULT_COMPANY_CODE）に
+    // 属する端末のみ返す。認証なしエンドポイントのため、他社の未割当端末を巻き込まないよう
+    // 必ずスコープを絞ること（CLAUDE.md のマルチテナント方針を参照）。
     const clients = db.prepare(
-      'SELECT id, name, client_key FROM clients WHERE last_seen_at IS NULL AND is_active = 1 ORDER BY id'
-    ).all();
+      'SELECT id, name, client_key FROM clients WHERE last_seen_at IS NULL AND is_active = 1 AND company_code = ? ORDER BY id'
+    ).all(config.defaultCompanyCode);
     res.json({ clients });
   } catch (err) {
     console.error('未割当クライアント一覧取得エラー:', err);

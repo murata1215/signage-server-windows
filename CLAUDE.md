@@ -39,7 +39,7 @@ See `rules/devrelay.md` for DevRelay rules.
 | BASE_PATH | /tsinternal/signage-server-windows | URL ベースパス（IIS ARR 用）。管理画面 JS 側は URL から自動検出するため無関係 |
 | SESSION_SECRET | (内蔵値、本番では必須) | セッション暗号化キー |
 | SIGNAGE_ENCRYPTION_KEY | (内蔵値) | SMB パスワード暗号化キー（AES-256-CBC）。**Android クライアントと共有**のため単独変更不可（`lib/crypto.js` 参照） |
-| SIGNAGE_DEFAULT_COMPANY_CODE | 30 | このサーバー（お客様）のデフォルト会社コード |
+| SIGNAGE_DEFAULT_COMPANY_CODE | 30 | このサーバー（お客様）のデフォルト会社コード。`npm run db:init` が作成する初期 admin ユーザー・全社共通スケジュールの company_code、および `GET /api/player/unassigned-clients` の絞り込みに使用（2026-09-06〜。以前はどこからも参照されない死に設定だった）。`config/sync.json` の `companyCodes` と一致させること |
 | MEBIUS_ORACLE_PASSWORD | (デフォルトなし) | MEBIUS Oracle 接続パスワード。接続先ホスト・対象会社コード・SELECT SQL は `config/sync.json`（`config/sync.example.json` がテンプレート、gitignore 対象）に分離。同ファイル未配置なら同期機能（`routes/sync.js`）は起動時にルートごとマウントされない |
 | ANDROID_APK_SOURCE_URL | (未設定＝現行 GitHub) | Android APK OTA 配信元の上書き（`scripts/sync-android-apk.ps1`） |
 

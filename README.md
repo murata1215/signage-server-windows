@@ -158,11 +158,15 @@ scripts/               — セットアップ・APK同期・本番反映（promo
 | NODE_ENV | development | 実行環境 |
 | SESSION_SECRET | (内蔵値) | セッション暗号化キー（本番では必ず変更） |
 | SIGNAGE_ENCRYPTION_KEY | (内蔵値) | SMB パスワード暗号化キー（AES-256-CBC） |
-| MEBIUS_ORACLE_HOST | 10.214.8.8 | MEBIUS Oracle DB ホスト |
-| MEBIUS_ORACLE_PORT | 1521 | MEBIUS Oracle DB ポート |
-| MEBIUS_ORACLE_SERVICE | MEBIUSPDB | MEBIUS Oracle DB サービス名 |
-| MEBIUS_ORACLE_USER | mebius | MEBIUS Oracle DB 接続ユーザー |
-| MEBIUS_ORACLE_PASSWORD | （デフォルトなし・必須） | MEBIUS Oracle DB 接続パスワード。未設定時は Oracle 同期機能が使用不可 |
+| SIGNAGE_DEFAULT_COMPANY_CODE | 30 | このサーバーのデフォルト会社コード。`npm run db:init` が作成する初期 admin ユーザー・全社共通スケジュールの company_code、および `GET /api/player/unassigned-clients` の絞り込みに使用（2026-09-06〜）。`config/sync.json` の `companyCodes` と一致させること |
+| MEBIUS_ORACLE_PASSWORD | （デフォルトなし） | MEBIUS Oracle DB 接続パスワード。接続先ホスト・対象会社コード・SELECT SQL は `config/sync.json`（`.gitignore` 対象、`config/sync.example.json` がテンプレート）に分離 |
+
+詳細は `.env.example` を参照（`.env` は dotenv 経由で読み込まれる、`.gitignore` 対象）。
+
+## お客様環境へのデプロイ
+
+自社サーバーとは別会社コードのお客様環境へ本リポジトリをデプロイする場合は
+`doc/customer-deployment-guide.md` の手順に従うこと。
 
 ## Git リポジトリ
 

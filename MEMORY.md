@@ -2,6 +2,82 @@
 
 ## Recent Changes
 
+### 2026-09-06（続き）: お客様環境移行の残課題を棚卸し・是正（会社コードの死に設定を修正 + デプロイ手順書を正式配置 + マルチテナント越境の穴を修正）
+
+「別のサーバーに移す場合の課題はまだ残っているか」という質問を受け、09-05のPhase A以降に
+入った変更（SSO・拠点別スケジュール・ダッシュボード強化）を踏まえて再調査したところ、
+**お客様環境（会社コード`05`）を新規構築すると管理画面が実質使えない状態でセットアップが
+「成功」してしまう致命的な死に設定**を発見し、本番に影響なく修正した。ユーザーは
+「05を今後お客様環境に分離する」方針を明言。プランは
+`C:\Users\Administrator\.claude\plans\gentle-zooming-candle.md`に全文保存済み。
+
+**発見した問題（★B1が最重要）:**
+- **★B1: `SIGNAGE_DEFAULT_COMPANY_CODE`がコードのどこからも参照されていなかった**
+  （`config.js:230`で定義されるのみ）。`db/seed.sql`はadminユーザー・全社共通スケジュールとも
+  `'30'`を直書きしており、`db/init.js`は`dotenv.config()`すら呼んでいなかった（`.env`が
+  `db:init`実行時に読まれない）。お客様サーバーで`SIGNAGE_DEFAULT_COMPANY_CODE=05`を設定して
+  `npm run db:init`しても、admin(30)と全社スケジュール(30)が作られてしまい、一方
+  Oracle同期は`05`で拠点・ユーザーを作るため、**admin(30)でログインすると拠点0件・
+  スケジュールも配信されない**（＝DB手動UPDATEしないと復旧不能な詰み状態）
+- **★B2/B3: デプロイ手順書がgit未収録**。`.devrelay-output/customer-deployment-guide.md`
+  （`MEMORY.md`旧記述の参照先）は送信後`-history/`へ退避される仕様のため空、かつ
+  `.gitignore`対象で**git履歴にも存在しない**（cloneしただけのお客様サーバーには
+  手順書が付いてこない）。中身自体は`.devrelay-output-history/20260905_185324_...`に
+  無傷で現存しており、内容も2日分（SSO追加等）陳腐化していた
+- **★B4: Android `SetupScreen.kt`の`DEFAULT_SERVER_URL`が当社本番URL固定**
+  （前回セッションのAndroidセットアップフロー調査で判明した事実と接続）。
+  お客様端末は初期状態で当社サーバーを向いてしまう。Android改修は別途teamexec
+- **★B5: `GET /api/player/unassigned-clients`が`company_code`で絞られていなかった**
+  （`CLAUDE.md`のマルチテナント方針と不整合）
+
+**実装内容:**
+1. **`db/seed.sql`**: admin行・globalスケジュール行の`'30'`直書きを`'__COMPANY_CODE__'`
+   プレースホルダに置換
+2. **`db/init.js`**: 先頭に`require('dotenv').config()`追加（`server.js`と同形）。
+   bcryptハッシュ置換の直後に`seedSql.replace(/__COMPANY_CODE__/g, config.defaultCompanyCode)`
+   を追加し、採用した会社コードをログ出力
+3. **`routes/player.js`の`/unassigned-clients`（B5）**: SQLに
+   `AND company_code = ?`を追加し`config.defaultCompanyCode`を渡す
+4. **`doc/customer-deployment-guide.md`新設**（git管理下）: `-history/`の手順書を土台に、
+   HENNGE One SSO設定の章、`SIGNAGE_DEFAULT_COMPANY_CODE`と`config/sync.json`の
+   `companyCodes`を一致させる注記、Android`DEFAULT_SERVER_URL`の注意、
+   「既存サーバーからの05分離手順」章（実行順序・SSO`allowedCompanyCodes`の注意）を追補
+5. **`MEMORY.md`**: 旧残作業リストの2・3番を打ち消し線で無効化し本エントリを参照するよう修正
+
+**現行本番への影響: ゼロ（検証済み）:**
+- Step1（seed.sql/init.js）: 本番`.env`は`SIGNAGE_DEFAULT_COMPANY_CODE=30`のため、
+  破棄用コピーDBで実際の置換ロジックを再現実行し**users 1483/1483・schedules 7/7・
+  adminハッシュ完全一致**を確認。加えて空の新規DBに対し`SIGNAGE_DEFAULT_COMPANY_CODE=05`で
+  実行し、admin/globalスケジュールとも`company_code='05'`で作成されることを確認
+  （B1修正の直接証明）。本番DB自体には一切触れていない
+- Step3（`unassigned-clients`）: `pm2 restart signage-server --update-env`実施。
+  再起動前後で`unassigned-clients`（stb030-01 1件）が完全一致、稼働4台の
+  `/api/player/schedule`も`server_time`以外（version 60/9/10/33、playlist、scope）が
+  バイト単位で一致。実機ハートビートは再起動後も継続（`last_seen_at`更新確認）。
+  `pm2 logs`にfail-fastエラーなし（既存のMemoryStore警告のみ）
+
+**現状のcompany_code分布（実測）:** offices 05:72/30:16、users 05:971（全てbranch、
+adminゼロ）/30:512（admin1+branch511）、clients 30:6（05は0件）、contents/schedules
+は30のみ36/7。05側は端末・コンテンツ・スケジュールが0件のため、お客様サーバーへ
+移送すべき業務データは実質ゼロ（Oracle同期で再生成される）。当社サーバーに残る
+05レコードは実害なし（`config/sso.json`未配置でSSOルート自体未マウントのため
+05ユーザーのログイン経路が存在しない）。今回は削除しない。
+
+**変更ファイル:** `db/seed.sql` / `db/init.js` / `routes/player.js` / `MEMORY.md`
+**新規:** `doc/customer-deployment-guide.md`
+**触っていない:** `config/sync.json`（今回書き換えない。05分離完了後に`["30"]`へ絞る予定）、
+05のuser/officesレコード（削除しない）、Android側、稼働5台（office_id=77）
+
+**次回セッションで引き継ぐべき残作業:**
+1. お客様の実際のMEBIUS Oracle接続情報が判明したら`config/sync.json`を作成し
+   `POST /api/sync/test`で確認してから本同期
+2. `doc/customer-deployment-guide.md`に従ってお客様サーバーを構築・検証
+3. 検証完了後、当社`config/sync.json`の`companyCodes`を`["30"]`に絞り込む
+   （`doc/customer-deployment-guide.md`11章の手順）
+4. Android`SetupScreen.kt`の`DEFAULT_SERVER_URL`をお客様配布用に差し替え
+   （v1.96スクショ機能のコミット後に着手）
+5. 暗号化鍵のローテーションは希望が出た場合のみ
+
 ### 2026-09-06: 本番反映（DB移行 + PM2再起動）— 拠点別スケジュール機能 + ダッシュボード強化 + SSO を有効化
 
 下記2エントリ（拠点別スケジュール／ダッシュボード可視化強化）は隔離環境で検証済みのまま
@@ -406,14 +482,18 @@ sync route条件マウント）/ `config.js`（fail-fast、Oracle設定のconfig
 **触っていない:** `web.config`（稼働中）、`lib/crypto.js`の鍵そのもの、`db/seed.sql`・
 `db/init.js`、`routes/`の業務ロジック、Android側
 
-**次回セッションで引き継ぐべき残作業:**
+**次回セッションで引き継ぐべき残作業（当時の記述。2026-09-06のエントリで更新済み・下記参照）:**
 1. お客様の実際のMEBIUS Oracle接続情報（ホスト・サービス名・ユーザー・パスワード・
    実際のSELECT SQL）が判明したら`config/sync.json`を作成し、`POST /api/sync/test`で
    接続確認してから本同期を実行する
-2. お客様環境の実サーバーへ本リポジトリをデプロイする際は
-   `.devrelay-output/customer-deployment-guide.md`の手順に従う
-3. お客様会社コード`05`でのDB初期化（`npm run db:init`〜初期admin作成）は
-   お客様サーバー側で別途実施が必要（現行サーバーのDBはそのまま、company_code='30'を維持）
+2. ~~お客様環境の実サーバーへ本リポジトリをデプロイする際は
+   `.devrelay-output/customer-deployment-guide.md`の手順に従う~~ →
+   **この参照は空振りする（`.devrelay-output/`は送信後`-history/`へ退避される仕様、
+   かつ`.gitignore`対象でgit未収録）。正式な手順書は`doc/customer-deployment-guide.md`
+   （2026-09-06新設・git管理下）を参照すること**
+3. ~~お客様会社コード`05`でのDB初期化（`npm run db:init`〜初期admin作成）は
+   お客様サーバー側で別途実施が必要~~ → **2026-09-06に対応済み（下記エントリ参照）。
+   `db/seed.sql`が`.env`の`SIGNAGE_DEFAULT_COMPANY_CODE`に従うようになった**
 4. 暗号化鍵のローテーションは希望が出た場合のみ着手（Android側の対応とセットになる）
 
 ### 2026-09-05: v1.92リグレッション根本原因の確定・修正（clearProxyOverride()はdirect強制ではない）→ v1.95 本番反映完了

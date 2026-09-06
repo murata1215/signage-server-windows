@@ -13,6 +13,7 @@
  *   4. seed.sql を読み込んで初期データを投入（ハッシュ値を動的に埋め込む）
  */
 
+require('dotenv').config();
 const Database = require('better-sqlite3');
 const bcrypt = require('bcrypt');
 const fs = require('fs');
@@ -659,6 +660,10 @@ function initDatabase() {
     const seedPath = path.join(__dirname, 'seed.sql');
     let seedSql = fs.readFileSync(seedPath, 'utf-8');
     seedSql = seedSql.replace('__BCRYPT_HASH_PLACEHOLDER__', passwordHash);
+    // 会社コードはこのサーバーの SIGNAGE_DEFAULT_COMPANY_CODE（.env、未設定時は '30'）を採用する。
+    // お客様環境ごとに異なる会社コードで初期 admin / 全社共通スケジュールを作成できるようにするため。
+    seedSql = seedSql.replace(/__COMPANY_CODE__/g, config.defaultCompanyCode);
+    console.log(`初期データの会社コード: ${config.defaultCompanyCode}`);
 
     // admin ユーザーの INSERT は INSERT OR IGNORE なので安全に実行可能
     // ただし global スケジュールは UNIQUE 制約がないため、手動で重複チェックする

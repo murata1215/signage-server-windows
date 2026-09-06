@@ -1,5 +1,22 @@
 # Changelog
 
+## 2026-09-06: お客様環境移行の残課題是正（会社コードの死に設定を修正 + デプロイ手順書を正式配置）
+
+- **`SIGNAGE_DEFAULT_COMPANY_CODE` が実際に使われるようになった**: これまで `config.js` で
+  定義されるだけで参照箇所が存在しない死に設定だった。`db/seed.sql` の admin ユーザー・
+  全社共通スケジュールの `company_code` を `'30'` 直書きから `__COMPANY_CODE__` プレースホルダに
+  変更し、`db/init.js` が `config.defaultCompanyCode` で置換するようにした。あわせて
+  `db/init.js` に `dotenv.config()` を追加（従来 `npm run db:init` は `.env` を読んでいなかった）。
+  本番 `.env` は `SIGNAGE_DEFAULT_COMPANY_CODE=30` のため既存環境への影響はない
+  （破棄用コピー DB で検証、既存データ完全一致を確認）
+- **`GET /api/player/unassigned-clients` に `company_code` 絞り込みを追加**: マルチテナント
+  越境防止のため。現行環境は clients が全件 `company_code='30'` のためレスポンスは無変化
+- **`doc/customer-deployment-guide.md` を新設**（git 管理下）: 従来
+  `.devrelay-output/customer-deployment-guide.md` を参照する記述だったが、当該ディレクトリは
+  送信後に `-history/` へ退避される運用のため実体が無く、`.gitignore` 対象で git にも
+  収録されていなかった。HENNGE One SSO 設定手順・既存サーバーからの会社コード分離手順を
+  追補して `doc/` 配下に正式配置
+
 ## 2026-09-06: 拠点別スケジュール（scope='office'）対応 + 端末の拠点再割り当て
 
 - 従来スケジュールは global（全社共通）と client（端末個別）の2スコープのみで、拠点単位で同じ内容を

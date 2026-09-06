@@ -14,6 +14,15 @@
   テーブル再作成」の2段階で実施済み（`ALTER TABLE ADD COLUMN` では NOT NULL 制約を後付けできないため）
 - 新しいテーブル・エンドポイントを追加する際は、SELECT/INSERT/UPDATE/DELETE すべてに
   `company_code` の絞り込み・付与を忘れないこと（テナント越境防止）
+- **未認証エンドポイントも例外ではない**（2026-09-06〜）: `GET /api/player/unassigned-clients`
+  は端末セットアップ前で `client_key` を持たないため意図的に未認証だが、company_code
+  フィルタが抜けていたため他社の未割当端末を巻き込む恐れがあった。未認証エンドポイントを
+  新設する際は `config.defaultCompanyCode` で絞り込むこと
+- **初期データ（`db/seed.sql`）の会社コードは `__COMPANY_CODE__` プレースホルダを使うこと**
+  （2026-09-06〜）: `db/init.js` が `config.defaultCompanyCode`（`.env` の
+  `SIGNAGE_DEFAULT_COMPANY_CODE`）で置換する。以前は `'30'` を直書きしていたため、
+  お客様環境（会社コード `05` 等）で `db:init` すると初期 admin が自社の会社コードで
+  作られず、ログイン後に自社データが一切見えない状態になっていた
 
 ## コンテンツタイプ
 
