@@ -2,6 +2,48 @@
 
 ## Recent Changes
 
+### 2026-09-06（続き2）: 未pushコミット7件をorigin/masterへpush（従来「ローカルコミットのみ」運用からの切り替え）
+
+ユーザーから「プッシュして」と依頼を受け、push前にread-onlyで内容・機密性・リモート状態を
+精査してから実施した。プランは`C:\Users\Administrator\.claude\plans\gentle-zooming-candle.md`
+に全文保存済み。
+
+**背景**: このリポジトリは従来「ローカルコミットのみ、pushしない」運用だった
+（`MEMORY.md`内の複数エントリに明記）。今回のpush依頼で、直前の1コミット（`d077373`）だけでなく
+**過去6コミット分（`493905f`〜`06ac736`、SSO・拠点別スケジュール・ダッシュボード強化・
+Phase A環境外部化を含む）が未push状態で溜まっていた**ことが判明。計7コミット・36ファイル・
++3,268/-275行をまとめてpush。
+
+**push前の精査結果:**
+- **★このリポジトリはpublic**（`curl https://api.github.com/repos/murata1215/signage-server-windows`
+  → HTTP 200で匿名閲覧可）。README記載のリポジトリ名（`murata1215/signage-server`）と
+  実際のremote（`murata1215/signage-server-windows`）がずれている点も判明（別途要修正、今回は未対応）
+- **認証情報の混入なし**（全数確認）: `.env`/`config/sync.json`/`config/sso.json`/`config/*.cer`は
+  `.gitignore`で除外され差分に一切含まれず、`password=`/`ghp_`/`BEGIN PRIVATE KEY`等のスキャンでも
+  実値ヒットなし。HENNGE テナントIDは`config/sso.example.json`内で`<テナントID>`プレースホルダのまま
+- **今回が初公開となった社内固有情報**: `sso.atg.co.jp`（自社SSOメールドメイン、12件）、
+  `ap.ssso.hdems.com`（HENNGE OneのIdPホスト＝全顧客共通の公開ホスト名、5件）。
+  一方`10.214.8.8`（MEBIUS内部IP）・`MEBIUSPDB`・`service.internal.atg.co.jp`・`dt-astbx5-*`は
+  **既にpublic側に存在**しており今回の新規露出ではないことを確認
+- リモート実体とローカル`origin/master`が完全一致（`5abf573`）→ fast-forward確定、分岐なし
+- 過去の403地雷（`MEMORY.md:778-800`記載、GCMがtisa-devinで先に認証する問題）への対処
+  （`.git/config`の空credential.helper+store積み）が適用済みであることを確認済み
+- 上記をユーザーに提示し「(A)このまま push / (B)先にprivate化 / (C)保留」の選択を仰いだところ
+  「(A) このまま push する」の回答を得て実施
+
+**実行結果**: `git push origin master` → `5abf573..d077373 master -> master`（fast-forward、
+403エラーなし）。`git ls-remote`・`git fetch`で`origin/master`が`d077373`になったことを確認。
+`git status`は`Your branch is up to date with 'origin/master'`。
+
+**やらなかったこと**: `--force`系は未使用、履歴書き換え（rebase/amend）なし、
+既にpublic側に存在する社内情報の遡及除去なし（履歴改変が必要になるため別課題）、
+README.mdのリポジトリ名不一致の修正（今回のスコープ外、次回の課題として記録）
+
+**次回への申し送り**: 今後もこのリポジトリはpush運用に切り替わったとみなしてよいか、
+それとも都度確認が必要かはユーザーの今後の指示次第。README.mdの
+「リポジトリ: https://github.com/murata1215/signage-server」記載を
+実際の`signage-server-windows`に修正する軽微な残課題あり。
+
 ### 2026-09-06（続き）: お客様環境移行の残課題を棚卸し・是正（会社コードの死に設定を修正 + デプロイ手順書を正式配置 + マルチテナント越境の穴を修正）
 
 「別のサーバーに移す場合の課題はまだ残っているか」という質問を受け、09-05のPhase A以降に
