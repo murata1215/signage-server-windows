@@ -48,10 +48,37 @@
 - `first_page_only=true`: `pdf_page_duration=null`、`duration_seconds=入力値`
 - `first_page_only=false`: `pdf_page_duration=入力値`、`duration_seconds=入力値`
 
-## Player API の global / client 二重構造
+## Player API のプレイリスト構築（2026-09-06〜 共通関数化済み）
 
-- `routes/player.js` の schedule エンドポイントでは global と client の 2 箇所で entry を組み立てる
-- **新しいタイプやフィールドを追加する際は必ず両方のブロックを修正すること**
+- 従来 `routes/player.js` の schedule エンドポイントは global と client の 2 箇所でほぼ同一の
+  entry 組み立てロジックを重複させており、「新しいタイプやフィールドを追加する際は両方直す」
+  運用だった（過去に片方だけ直して pdf_folder が client スコープで動かなかった実障害あり）。
+  2026-09-06 に `appendScheduleContents(db, schedule, scopeName, playlist, ctx)` へ共通関数化し、
+  global/office/client の3スコープすべてがこの1関数を通るようになった
+- **新しいコンテンツタイプやフィールドを追加する際は `appendScheduleContents()` のみを修正すれば
+  3スコープ全てに反映される**（もう複数箇所を直す必要はない）
+
+## 拠点別スケジュール（scope='office'、2026-09-06〜）
+
+- `schedules.scope` は `'global' | 'office' | 'client'` の3値（CHECK制約）。`office_id` カラムで
+  拠点に紐づく。1拠点1スケジュールを `ux_schedules_office_unique`（部分UNIQUEインデックス、
+  `WHERE scope='office' AND office_id IS NOT NULL`）で DB レベル保証
+- **プレイリストは global → office → client の順に連結**（置換ではなく積み増し）。
+  **再生時間帯（play_start_time/play_end_time/default_duration）は client > office > global の
+  優先順位**（`clientSchedule || officeSchedule || globalSchedule`）
+- API: `GET/PUT /api/schedules/office/:officeId`（`routes/schedules.js`）。RBAC は admin/hq が
+  全拠点、branch は自拠点のみ（他拠点403・他社/未存在404）。`PUT /api/clients/:id` が
+  `office_id` を受理するようになった（端末の拠点再割り当て、admin/hq 限定、branch が送ると403）
+- **version は絶対に減少させてはならない。** `clients.schedule_epoch` / `served_version` で
+  ラチェットする: `version = global.version + office.version + client.version + schedule_epoch`
+  を計算し、`served_version` より小さければ `schedule_epoch` を加算して吸収してから配信する
+  （Android 側の version 比較演算子が `!=` か `>` か不明なため、減少すると端末が二度と
+  更新を取りに行かなくなるリスクがある）。拠点無効化・削除・端末の拠点移動は全て減少しうる経路
+  なので、これらを追加・変更する際は必ずこのラチェットを通すこと。変化のないポーリングでは
+  DB 書き込みを発生させない設計（WAL 肥大化防止）
+- `routes/offices.js` の `DELETE /:id` は `clients` の所属チェックに加え、`scope='office'` の
+  スケジュール存在チェックも行う（`ON DELETE CASCADE` で気付かないうちにスケジュールごと
+  消えるのを防止するため。両チェックとも 400 で拒否、端末チェックが先）
 
 ## SQLite マイグレーション注意点
 
@@ -88,3 +115,55 @@
 - 接続情報は `config.oracle`（`MEBIUS_ORACLE_*` 環境変数）。**password にハードコードの
   デフォルト値を絶対に持たせないこと**（2026-09-03 に実パスワードのフォールバックが
   混入しコミット前に発覚・削除した経緯あり）。環境変数未設定時は接続エラーとする
+
+## HENNGE One SAML SSO ログイン（2026-09-05〜）
+
+`@node-saml/node-saml` を passport なしで直接使用（`getAuthorizeUrlAsync()` /
+`validatePostResponseAsync()` の2メソッドで完結）。既存の `routes/auth.js` /
+`middleware/auth.js` / `middleware/rbac.js` は無変更。`routes/sso.js` が
+`req.session.user` を作る第2の経路を足すだけ。
+
+構成: `config/sso.json`（gitignore、`config/sso.example.json` がテンプレート）→
+`config.js` の `loadSsoConfig()` → `config.sso.enabled` → `server.js` が
+`${BASE_PATH}/api/auth/sso` に `routes/sso.js` を条件付きマウント。
+未配置なら `/api/auth/sso/status` が 404 になり `login.html` が SSO ボタンを非表示にする。
+
+**実装上の地雷（変更時に必ず守ること）:**
+
+1. **`GET /sso/login` では `req.session` に一切書き込まない。**
+   ACS（`POST /sso/acs`）は IdP からのクロスサイト POST であり、`express-session` の
+   Cookie は `sameSite:'lax'` のため POST では送信されない。ここで
+   `req.session.samlRequestId` 等を書いても ACS 側では読めず必ず失敗する。
+   InResponseTo の検証（リプレイ・CSRF 対策）は node-saml 既定のインメモリ
+   `cacheProvider` に完全委任する設計とすること（`lib/saml.js` の
+   `validateInResponseTo: ValidateInResponseTo.always` を緩めない）。
+   PM2 再起動でキャッシュは消えるが、再起動直後の進行中ログインが1回失敗するだけ。
+2. **`session.cookie.secure` を `true` にしない。**
+   IIS ARR が `X-Forwarded-Proto: https` を必ず付ける保証がなく、`true` にすると
+   Cookie が発行されずログイン不能になる（`server.js` の session 設定は既存のまま）。
+3. **`sso.sp.acsUrl` / `sso.sp.issuer` は `config/sso.json` の固定値を使い、
+   `req.protocol` / `req.headers.host` から動的に組み立てない。**
+   node-saml が Assertion の `Destination` をこの値と照合するため、IIS ARR 経由で
+   1 文字でも異なる値になると検証失敗する。
+4. **`express.urlencoded` の body サイズ上限は `limit:'2mb'`（`server.js`）。**
+   既定 100kb だと SAMLResponse（Base64 で数十〜百数十 KB）を受け切れず ACS が失敗する。
+5. **`req.session.user` のキー構成を変えない。**
+   `routes/auth.js` の `sessionUser`（`id`/`company_code`/`username`/`display_name`/
+   `role`/`office_id`）と `routes/sso.js` の `req.session.user` は 1 バイトも違わない
+   形にすること。全 API がこの形に依存してテナント絞り込みしている
+   （マルチテナント節参照）。
+6. **NameID → users 突合は必ず `username + company_code` の複合条件（`lib/saml.js`
+   の `resolveUser()`）。**
+   HENNGE テナントには同一社員コード（例 `097010`）が会社コード違い（`05`/`30`/`88`）
+   で**別人**として登録されている。`username` 単独の SELECT では他社の同一社員コード
+   ユーザーが誤ってログインできる余地が生まれる。`allowedCompanyCodes` によるガードも
+   必須項目とし（`config.js` 側で空配列は起動時に警告して SSO 自体を無効化）、二重に防御する。
+7. **自動プロビジョニングはしない。** `users` に存在しない NameID は
+   `sso_error=not_registered` で `login.html` に差し戻すだけで、レコードを新規作成しない。
+8. **ACS 成功時は必ず `req.session.regenerate()` でセッション ID を再生成してから
+   `req.session.user` を書く**（セッション固定化対策）。
+9. **RelayState / `?next=` は `${basePath}/` 始まりのみ許可するホワイトリスト検証
+   （`isSafeRelayState()`）を通す。** オープンリダイレクト対策。
+10. **IdP-Initiated SSO は使わない（要件で不要と確定済み）。**
+    そのため `validateInResponseTo: ValidateInResponseTo.always` を緩める変更は
+    実質的な CSRF / リプレイ対策の無効化になるため行わないこと。

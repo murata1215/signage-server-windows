@@ -2,6 +2,286 @@
 
 ## Recent Changes
 
+### 2026-09-06: 拠点別スケジュール（scope='office'）対応 + 端末の拠点再割り当て
+
+ユーザー要望「端末を拠点に割り当て、拠点ごとに再生プログラムが再生できるように全体設定、
+端末ごと設定に加えて、拠点設定コンテンツが登録できるようにしたい」への対応。従来スケジュールは
+global（全社共通）と client（端末個別）の2スコープのみで、拠点単位の運用（会社コード05は拠点72件）
+が手作業コピー頼みで実運用に耐えなかった。プランは `C:\Users\Administrator\.claude\plans\
+gentle-zooming-candle.md` に保存済み（設計判断 D1〜D6・地雷ポイント・検証手順を含む全文）。
+
+**設計の要点:**
+- プレイリストは **global → office → client の順に連結**（置換ではなく積み増し）
+- 再生時間帯（play_start_time等）は **client > office > global** の優先順位
+- 拠点別スケジュールの編集は admin/hq が全拠点、branch は自拠点のみ（他拠点403）
+- 端末の拠点再割り当ては **admin/hq のみ**（branch は403）。2026-09-06以前は API・UI とも
+  一切変更不可だった（`routes/clients.js` が `office_id` を受理しない、`clients.html` の
+  拠点セレクトが常に `disabled`）
+- `contents` テーブルは無変更（拠点専用コンテンツは「拠点スケジュールに登録されたコンテンツ」
+  として実現。既存36件の移行や全画面改修のリスクを避けた）
+
+**実装内容:**
+- **DB マイグレーション**（`db/init.js`、12ステップの CHECK 制約再作成パターン — 既存の
+  youtube CHECK 移行・is_dev 追加と同じ型を踏襲）: `schedules.scope` の CHECK を
+  `('global','client')` → `('global','office','client')` に拡張し、`office_id INTEGER`
+  （`offices(id)` へ `ON DELETE CASCADE`）を追加。**`ALTER TABLE ... RENAME TO` は絶対に
+  使わない**（過去に `contents` を RENAME した際 `schedule_contents` の FK 参照先が壊れた
+  実障害がある）。`VACUUM INTO` バックアップ（トランザクション外）→
+  `PRAGMA foreign_keys=OFF` → `BEGIN` → `CREATE TEMP TABLE` にバックアップ → `DROP TABLE` →
+  同名で `CREATE TABLE`（新CHECK・office_id・FK付き）→ 明示カラム `INSERT ... SELECT`
+  （`NULL AS office_id`）→ インデックス再作成 → `PRAGMA foreign_key_check` →
+  1行でも返れば `ROLLBACK`、空なら `COMMIT` → **成功・失敗どちらの経路でも必ず
+  `foreign_keys=ON` に戻す**。「1拠点1スケジュール」を保証する部分UNIQUEインデックス
+  `ux_schedules_office_unique`（`WHERE scope='office' AND office_id IS NOT NULL`）も追加。
+  `clients` には `schedule_epoch` / `served_version` を追加（version 単調増加ラチェット用、
+  company_code 一括再作成ブロックより**後**に配置、`is_dev` と同じ理由）
+- **`routes/player.js`**: 従来 global/client でほぼ同一コードが重複していたプレイリスト構築
+  （`rules/project.md` に「両方直せ」の警告あり、過去に片方だけ直して pdf_folder が client
+  スコープで動かなかった実障害あり）を `appendScheduleContents(db, schedule, scopeName,
+  playlist, ctx)` に共通関数化した上で office スコープを追加。**version は
+  `global.version + office.version + client.version + schedule_epoch` の合算で、拠点無効化・
+  削除・端末の拠点移動で理論上減少しうる箇所を `served_version` との比較でラチェット
+  （減少を検知したら `schedule_epoch` を加算して吸収）し、常に単調増加を保証**（Android側の
+  version比較演算子が `!=` か `>` か不明なため、減少すると端末が二度と更新を取りに行かなく
+  なるリスクへの対策）。変化のないポーリングでは DB 書き込みを発生させない
+- **`routes/schedules.js`**: `GET/PUT /api/schedules/office/:officeId` を追加。RBAC は
+  admin/hq が全拠点、branch は自拠点のみ（他拠点403・他社/未存在404）。未作成時は `PUT` で
+  自動生成（既定値は client/global スコープと同じ）。`formatScheduleResponse()` に
+  `office_id` を追加
+- **`routes/clients.js`**: `PUT /:id` が `office_id` を受理。branch が送ると403。
+  `office_id===null`（未割当化）は400で拒否。指定拠点の company_code 一致を検証。実際に
+  拠点が変わった場合のみ `schedule_epoch += 1`
+- **`routes/offices.js`**: `DELETE /:id` に拠点別スケジュール存在チェックを追加（端末所属
+  チェックが先、スケジュールチェックが後。どちらも400）
+- **画面**: `public/admin/schedule.html` に「拠点別」ラジオ＋拠点セレクトを追加し3分岐化
+  （D&D・時間帯ルール・選択モードは既存ロジックを無改修で流用）。branch は自拠点固定。
+  `public/admin/clients.html` は拠点セレクトを `canEditOffice()`（admin/hq判定）で開放し、
+  変更時に「再生内容が変わります」の確認ダイアログを表示してから送信
+
+**検証結果**（本番DBを `VACUUM INTO` でコピーし、robocopy + `mklink /J` で作った隔離コピーを
+ポート3002で起動。本番プロセス・DB・`office_id=77`（稼働5台）には一切触れていない。
+検証終了後、隔離ディレクトリ・DBコピー・プロセスはすべて削除済み。本番DB整合性
+（`foreign_key_check`/`integrity_check`）も確認し、スキーマが未変更のままであることを確認済み）:
+- マイグレーション冪等性: `node db/init.js` を2回実行し2回目は無処理で完走。行数保存
+  （schedules=6、schedule_contents=38、schedule_content_time_rules=0、clients=5）、
+  `foreign_key_check` 空、既存行の `office_id` が全て `NULL` になることを確認
+- 3階層連結: global(1件)・office(pdf_folder+youtube)・client(web) を設定し、
+  `GET /api/player/schedule` のプレイリストが `scope:'global'→'office'→'client'` の順で
+  正しく連結されることを確認。pdf_folder（smb_path/first_page_only等）・youtube（url/proxy等）
+  ともフィールドが正しく出ることを確認（office スコープでも global/client と同一の
+  `appendScheduleContents()` を通るため当然の結果だが実地確認済み）
+- 時間帯優先順位: client有り→client時間帯、client削除→office時間帯、office削除→global時間帯、
+  の3段階を実際に確認
+- version単調増加: 端末を office 77→74 へ移動（schedule_epoch自動+1）→ client schedule 削除
+  → office schedule 削除、という減少要因を3回連続で発生させても version は
+  10→12→13→14と一度も減少しないことを確認。served_version不変のポーリング再実行でも
+  DB書き込みが発生しない（epoch・served_versionとも不変）ことを確認
+- RBAC: branch が自拠点(74)にGET→200、他拠点(75)にGET/PUT→403、他社拠点(company05,office19)
+  →404、branchが`PUT /api/clients/:id`に`office_id`を付けて送信→403、adminは他社拠点→404
+  （admin/hqも自社外は404）をすべて確認
+- 拠点削除ガード: 端末所属時は「端末が存在するため削除できません」400、端末を退避後は
+  「拠点別スケジュールが設定されているため削除できません」400、の順序通りの挙動を確認
+- 1拠点1スケジュール: 直接INSERTで2件目を試み、UNIQUE制約で失敗することを確認
+- 管理画面回帰: index/clients/schedule/contents/offices/users の全admin画面が200、
+  既存の global/client スケジュールAPI・contents一覧・offices一覧が従来通り動作することを確認
+
+**本番への適用は未実施（重要）:** `npm run db:init` を本番DBに対して実行する作業は今回
+含まれていない。稼働中の SQLite（PM2 `signage-server`、port 3001、実機5台が常時ポーリング中）
+に対して `DROP TABLE` を含む移行を安全に行うには PM2 停止を伴う別途のデプロイ手順が必要なため。
+**次回セッションでこの機能を有効化する際は、PM2 停止 → `npm run db:init` → `PRAGMA
+foreign_key_check`/`integrity_check` 確認 → PM2 起動、の順で実施すること。**
+
+**変更ファイル:** `db/init.js` / `db/schema.sql` / `routes/player.js` / `routes/schedules.js` /
+`routes/clients.js` / `routes/offices.js` / `public/admin/schedule.html` /
+`public/admin/clients.html` / `doc/changelog.md` / `CLAUDE.md` / `rules/project.md`（本ファイル）
+
+### 2026-09-06: ダッシュボード可視化強化（ハートビート再生状態 Phase 1 + スクリーンショット送信 Phase 2）
+
+ダッシュボード（`public/admin/index.html`）の「画面」列が稼働中の端末も含めて全台 `No Image`
+のままだった問題への対応。DevRelay で `signage-client-android`（HEAD `593c56a` / v1.95）に
+確認したところ、スクリーンショット送信の実装が**一度も存在しなかった**（`git log --all
+-S"player/screenshot"` / `-S"MultipartBody"` / `-S"MediaProjection"` がすべて0件）ことが判明。
+サーバー側の受信・保存・配信（`routes/player.js`・`server.js`・`clients.screenshot_path`・
+モーダル拡大表示）は既に完成していたため、本対応はサーバー側の受け皿強化が中心。
+
+**重要な発見:**
+1. `uploads/screenshots/` ディレクトリ自体が存在しなかった（multer の `diskStorage` は初回
+   アップロード時に自動生成するため、ディレクトリ不在＝一度も送信されていないことの決定的証拠）
+2. WebView→Bitmap キャプチャ自体は v1.66 から実機稼働中（`captureWebThumbnail()`、リモコンの
+   画面一覧プレビュー用）。「撮る」は実績あり、「送る」だけが無かった
+3. YouTube はスクリーンショットが**原理的に不可能**（`WebView.draw(Canvas)` はソフトウェア描画
+   パスのため video フレームが乗らない）。既存コードも `findThumbnailFile()` で youtube を
+   `else -> null` にして「撮れない前提」で作られている。MediaProjection は targetSdk36 で
+   セッション毎の再同意＋常時通知チップが必須のため無人運用と両立しない
+4. `sendHeartbeat()` は空ボディ POST のみ。クライアントは再生位置・コンテンツ種別/名前・
+   PDF ページ進捗・スケジュール版数・APK版数・クラッシュ情報等を全部保持してデバッグ
+   オーバーレイに出しているが、サーバーには一切送っていなかった
+5. **セキュリティ**: `GET /api/screenshots/:clientId`（`server.js`）が `requireAuth` のみで
+   会社・拠点のスコープ検証をしておらず、`clientId` さえ分かれば他社・他拠点の端末画面を
+   取得できる状態だった（`routes/clients.js:69-75` の一覧絞り込みと不整合）。今回まで実画像が
+   1枚も存在しなかったため実害はなかったが、Phase 2 で実画像が流れ始める前に必ず塞ぐ必要があった
+
+**方針:** Phase 1（ハートビートに再生状態、全画面種別で100%正確な文字情報）と Phase 2
+（スクリーンショット送信の受け皿強化）を1回でまとめて実装。YouTube の黒画面問題は Phase 1 の
+文字情報が補完する設計。サーバー側は「JSON を検証せず TEXT のまま保存」（クライアント側の
+項目追加でサーバー改修を不要にするため）を徹底し、一覧表示で使う `apk_version` のみ列に昇格。
+
+**実装内容:**
+- **DB**（`db/init.js` に idempotent マイグレーション追加、`db/schema.sql` にも反映）:
+  `clients` に `playback_state`（TEXT）/ `playback_updated_at` / `apk_version` /
+  `screenshot_updated_at` の4カラム追加。**`is_dev` と同じ理由で company_code マイグレーション
+  （テーブル再作成ブロック）より必ず後段に配置**
+- **`routes/player.js`**:
+  - `POST /heartbeat`: JSON ボディを任意項目として受理。**空ボディ（Content-Type なしも含む）
+    は従来通り `last_seen_at` のみ更新**する後方互換を維持。ボディがあれば `playback_state` に
+    JSON のまま保存（8192文字超は `{_truncated:true}` に差し替えて肥大化を防止）。
+    `apk_version` のみ `COALESCE` で列に転記（文字列以外・32文字超は無視）
+  - `POST /screenshot`: `screenshot_updated_at = CURRENT_TIMESTAMP` を追加保存。multer を
+    ルート単位でラップし、`MulterError`（`LIMIT_FILE_SIZE` 等）を含むアップロードエラーを
+    JSON `400` で返す（従来は Express 既定の HTML `500` だった）
+- **`server.js`**: `GET /api/screenshots/:clientId` に `routes/clients.js` と同条件の
+  会社・拠点スコープ検証を追加。権限不足・未存在ともに `404`（存在の有無を漏らさないため
+  `403` は使わない）
+- **`public/admin/index.html`**: 「再生中」列を新設（`colspan` を5→6に修正）。
+  `parsePlaybackState()`（パース失敗時は `null` を返すのみで表全体の描画を止めない）・
+  `renderPlaybackCell()`（メイン行に content_name/type・画面index・PDFページ、`title`属性に
+  APK版数・スケジュール版数・WebView版数・プロキシ状態・クラッシュ回数）を追加。
+  スクリーンショットのキャッシュバスターを `Date.now()` から `screenshot_updated_at` に変更
+  （`Cache-Control: max-age=30` を実効化）。10分超過の画像は半透明＋撮影時刻を警告色表示。
+  プレースホルダを `content_type==='youtube'` なら「動画は取得不可」、それ以外の未受信は
+  「未受信」に出し分け（従来は一律「No Image」で故障と誤解される表示だった）
+- **`public/admin/css/admin.css`**: `.screenshot-thumb.stale` / `.screenshot-updated-at`
+  （`.stale` で警告色）/ `.playback-info` を追加
+
+**実装上の地雷（発見・対応済み）:**
+1. multer の `diskStorage` は宛先ファイル名が `{client_id}.jpg` 固定（常に上書き）のため、
+   アップロード拒否時（サイズ超過等）に multer が宛先ファイルを削除すると**直前まで正常だった
+   スクリーンショットが消える**副作用を検証中に実際に踏んだ（3MB画像テストで同一 client_id の
+   正常画像が消失）。ルート単位のエラーハンドラで JSON 400 化はしたが、この上書き挙動自体は
+   未対策（Android 側が2MB制限を厳守する前提で運用）。次回この機能を触る際は
+   一時ファイル→検証成功後にリネームする方式への変更を検討する余地あり
+2. 不正 JSON ボディの heartbeat は `server.js:231` の**既存グローバルエラーハンドラ**
+   （body-parser の `SyntaxError` を捕捉）により 500 になる。これは全 JSON 系エンドポイント
+   共通の既存挙動であり、今回の実装で新たに生んだ問題ではないため対応スコープ外とした
+
+**検証結果**（本番DBを `VACUUM INTO` でコピーし、`robocopy` + `mklink /J` で作った隔離コピーを
+ポート3002で起動。本番プロセス・DB・global スケジュールには一切触れていない）:
+- マイグレーション冪等性: `node db/init.js` を2回実行しても2回目はログが出ず安全に完了
+- 後方互換: 空ボディ POST（Content-Type 無しも含む）で 200、`last_seen_at` のみ更新、
+  `playback_state` は NULL のまま
+- 新形式: JSON ボディ POST で `playback_state`/`playback_updated_at`/`apk_version` が正しく
+  入る（日本語コンテンツ名も UTF-8 で正確に保存されることをファイル経由の curl で確認）
+- 異常系: 不正 JSON・巨大ボディ・`apk_version` 型不一致でも 500 にならず端末が「停止」表示に
+  落ちないことを確認（前述の body-parser 由来 500 は例外として許容）
+- スクリーンショット: JPEG アップロードで `screenshots/{id}.jpg` 生成・`screenshot_path`/
+  `screenshot_updated_at` 更新、2回目アップロードで正しく上書きされることを確認。
+  テキストファイル/3MB画像/フィールド名間違いはいずれも JSON 400（HTML 500 でないことを確認）
+- **権限（最重要）**: 修正前は他社・他拠点の `clientId` でも 200 が返ることを先に再現し、
+  修正後は branch ユーザーで自拠点外・他社の `clientId` に対して 404、admin は全件閲覧可能、
+  同一拠点は 200（バイト同一のレスポンス）であることを確認
+- ダッシュボード: 「再生中」列表示、NULL端末は `-`、youtube は「動画は取得不可」、未受信は
+  「未受信」、10分超過画像は半透明＋警告色。`node --check` で JS 構文検証済み。列ズレなし
+- 回帰: 端末管理・コンテンツ管理・スケジュール・SSO ログインが従来通り動作
+- 検証後、`db/test.sqlite*`・隔離コピー・ポート3002プロセス・テスト画像はすべて削除済み
+
+**残作業:**
+- DevRelay teamexec で `signage-client-android` にハートビート JSON 送信＋スクリーンショット
+  送信（PDF/Web はハイブリッド方式で既存キャッシュ画像を再利用、YouTube は送信しない）の
+  実装を依頼する（未実施）
+- 別件（本対応とは独立、要ユーザー判断）: 会社コード30の branch ユーザー511名中、`clients`
+  5台は全て `office_id=77` に紐づく。SSO 全社展開で約480名がログインできるが端末0件表示・
+  個別スケジュールは403になる。対処案は「対象者を hq に昇格」「clients の office_id 見直し」
+  「そのまま（閲覧できないのが正）」の3択
+
+**ファイル一覧:** `db/init.js`・`db/schema.sql`・`routes/player.js`・`server.js`・
+`public/admin/index.html`・`public/admin/css/admin.css`・`doc/changelog.md`・`CLAUDE.md`（本ファイル）
+
+### 2026-09-05: HENNGE One SAML SSO ログイン対応
+
+社内標準 IdP である HENNGE One（Access Control）の SAML 2.0 SSO でログインできるようにした。
+お客様環境（会社コード `05`）で MEBIUS Oracle 連携により投入済みの1,482名分の `users` の
+初期パスワードが username と同一（`routes/sync.js`）という実運用に耐えない状態への対策。
+
+**ユーザー要件（実装前確認・回答済み）:**
+1. NameID の桁数は `05099999` のように8桁固定（会社コード2桁＋社員コード6桁ゼロ埋め）。
+   HENNGE 管理画面のユーザー一覧スクリーンショットで確認済み。ゼロ埋め補正は不要
+2. 既存のパスワードログインは残す（admin 用・SSO 障害時フォールバック）
+3. IdP-Initiated SSO（HENNGE ポータルのアイコンから入る導線）は不要。SP-Initiated のみ
+4. HENNGE 側のテナントID/IdP メタデータ取得・SP 登録作業はユーザー本人が実施
+
+**重要な発見（添付画像から確定）:** HENNGE テナント内には同一の社員コード（例 `097010`）が
+会社コード違い（`05`/`30`/`88`）で**別人**として複数存在する。そのため NameID → `users` の
+突合は必ず `username + company_code` の複合条件で行い、かつ `allowedCompanyCodes` による
+入口ガードを必須とした（`username` 単独条件だと他社の同一社員コードユーザーが誤ってログイン
+できてしまう）。
+
+**方針:** `@node-saml/node-saml`（v5.1.0）を passport なしで直接使用（`getAuthorizeUrlAsync()` /
+`validatePostResponseAsync()` の2メソッドで完結、passport の Strategy 層は不要と判断）。
+`routes/auth.js` / `middleware/auth.js` / `middleware/rbac.js` は無変更。`config/sso.json`
+（`config/sync.json` + `config.oracle.enabled` と同一パターン）が未配置なら SSO ルート
+（`routes/sso.js`）自体を `server.js` がマウントしない。
+
+**実装内容:**
+- **新規** `lib/saml.js`: `createSaml(sso)` で node-saml インスタンスを生成
+  （`validateInResponseTo: ValidateInResponseTo.always` を維持、`wantAssertionsSigned`/
+  `wantAuthnResponseSigned` 必須、SHA-256）。`resolveUser(db, nameId, sso)` で NameID の
+  ローカル部（8桁）を `users.username`、会社コード2桁を `users.company_code` として複合条件で
+  SELECT。自動プロビジョニングはしない（該当レコードなしは `not_registered` で拒否）
+- **新規** `routes/sso.js`: `GET /status`（有効性確認、login.html のボタン表示制御用）、
+  `GET /metadata`（SP メタデータ XML）、`GET /login`（AuthnRequest 生成 → IdP へ 302、
+  **ここではセッションに一切書き込まない**）、`POST /acs`（Assertion 検証 →
+  `resolveUser()` → 成功なら `req.session.regenerate()` 後に `req.session.user` を
+  `routes/auth.js` の `sessionUser` と完全同一のキー構成で設定）
+- **新規** `config/sso.example.json`: 設定テンプレート（`idp.entryPoint`/`idp.issuer`/
+  `idp.certFile`/`sp.issuer`/`sp.acsUrl`/`identifierFormat`/`allowedEmailDomains`/
+  `allowedCompanyCodes`）
+- **変更** `config.js`: `loadOracleConfig()` を雛形に `loadSsoConfig()` を追加。ファイル未配置→
+  `{enabled:false}`、必須項目（`idp.entryPoint`/`idp.issuer`/`idp.certFile`実在/`sp.issuer`/
+  `sp.acsUrl`/`allowedCompanyCodes`1件以上）欠落→warn して `{enabled:false}`。証明書ファイルを
+  読み込んで `idp.cert` に格納
+- **変更** `server.js`: `express.urlencoded` の `limit` を既定100kbから`2mb`に拡大
+  （SAMLResponse は Base64 で数十〜百数十KBになりうるため）。oracle sync マウントブロックの後に
+  `config.sso.enabled` の条件付きで `routes/sso.js` を `${BASE_PATH}/api/auth/sso` にマウント
+- **変更** `public/admin/login.html`: 「HENNGE One でログイン」ボタン（デフォルト非表示）を追加。
+  クリック時は `fetch` ではなく `location.href` によるトップレベル遷移（IdP へのリダイレクトを
+  追うため）。ページ読み込み時に `GET /api/auth/sso/status` を叩き200のときのみボタン表示。
+  `?sso_error=` を日本語メッセージに変換して既存の `#error-message` に表示
+- **変更** `.gitignore`: `config/sso.json` / `config/*.cer` / `config/*.pem` を追加
+- **追加依存** `package.json`: `@node-saml/node-saml`（`npm install` 実施済み）
+
+**実装上の地雷（`rules/project.md` に集約記録済み。詳細はそちらを参照）:**
+1. `/sso/login` でセッションに書かない（ACS は `sameSite:'lax'` の Cookie が届かないクロス
+   サイト POST のため。InResponseTo 検証は node-saml 既定のインメモリ cacheProvider に委任）
+2. `cookie.secure:true` にしない（IIS ARR の `X-Forwarded-Proto` 保証がないため）
+3. `sp.acsUrl`/`sp.issuer` は設定ファイルの固定値を使い `req` から動的生成しない
+4. `req.session.user` のキー構成を `routes/auth.js` と完全一致させる
+5. NameID 突合は `username + company_code` の複合条件必須（会社コード衝突対策）
+6. IdP-Initiated SSO は使わないため `validateInResponseTo:'always'` を緩めない
+
+**検証結果（一時サーバー PORT=3099、ダミー自己署名証明書使用。すべて非破壊・検証後に
+ダミーファイルは削除済み）:**
+- SSO 無効（`config/sso.json` なし）: `/api/auth/sso/status` が 404、既存の
+  username/password ログイン・`GET /api/auth/me` の401挙動が従来通り動作することを確認
+- SSO 有効（ダミー設定）: `/api/auth/sso/status` → `{"enabled":true}` (200)、
+  `/api/auth/sso/metadata` → 正しい SP メタデータ XML（entityID・NameIDFormat・
+  WantAssertionsSigned等を含む）、`/api/auth/sso/login` → `302` + `Location` に
+  `SAMLRequest` 付き IdP URL（**`Set-Cookie` が含まれないことを確認** = 設計上の
+  「`/login` でセッションに書かない」の実地証明）、既存 `/api/auth/login`（誤資格情報）は
+  引き続き401で非回帰
+
+**残作業（本番稼働には未着手）:** HENNGE 側の実 IdP 情報（SSO URL・Entity ID・X.509 証明書、
+または IdP メタデータ XML）はユーザー本人が HENNGE 管理画面
+（システム > サービスプロバイダー設定 > サービスプロバイダーを追加 > 手動でサービスを追加）
+から取得予定。取得後、実際の `config/sso.json` と `config/hennge-idp.cer` を配置するまで
+SSO は無効のまま（ルート自体が未マウント）。プラン全文は `C:\Users\Administrator\.claude\plans\gentle-zooming-candle.md`
+に保存済み（HENNGE 側の登録手順・結合テスト手順を含む）。
+
+**変更ファイル:** `config.js` / `server.js` / `public/admin/login.html` / `.gitignore` /
+`package.json`（`@node-saml/node-saml` 追加）
+**新規:** `lib/saml.js` / `routes/sso.js` / `config/sso.example.json`
+**新規・非コミット（未配置=SSO無効）:** `config/sso.json` / `config/hennge-idp.cer`（ユーザーが
+実 IdP 情報取得後に作成予定）
+
 ### 2026-09-05: お客様環境移行 Phase A — 環境依存値の外部化 + MEBIUS社員マスタ連携の汎用化
 
 v1.95本番反映（プロキシ問題の解消）を受けて、当初の目的である「別サーバー・別URL・

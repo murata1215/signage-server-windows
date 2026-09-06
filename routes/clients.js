@@ -129,7 +129,7 @@ router.post('/', (req, res) => {
 router.put('/:id', (req, res) => {
   try {
     const { id } = req.params;
-    const { name, is_active, is_dev } = req.body;
+    const { name, is_active, is_dev, office_id } = req.body;
     const user = req.session.user;
     const cc = user.company_code;
     const db = req.app.locals.db;
@@ -146,12 +146,41 @@ router.put('/:id', (req, res) => {
     if (is_dev !== undefined && user.role === 'branch') {
       return res.status(403).json({ error: 'チャネル設定は admin/hq のみ変更できます' });
     }
+    // 端末の拠点再割り当て（2026-09-06〜）は admin/hq ロール限定。
+    // branch が自拠点から他拠点へ端末を持ち出せると運用が管理不能になるため。
+    if (office_id !== undefined && user.role === 'branch') {
+      return res.status(403).json({ error: '拠点の変更は admin/hq のみ行えます' });
+    }
+
+    let newOfficeId = existing.office_id;
+    if (office_id !== undefined) {
+      if (office_id === null) {
+        return res.status(400).json({ error: '拠点を未割当にすることはできません' });
+      }
+      const office = db.prepare('SELECT id FROM offices WHERE id = ? AND company_code = ?').get(office_id, cc);
+      if (!office) {
+        return res.status(400).json({ error: '指定された拠点が存在しません' });
+      }
+      newOfficeId = parseInt(office_id, 10);
+    }
 
     const newName = name || existing.name;
     const newActive = is_active !== undefined ? (is_active ? 1 : 0) : existing.is_active;
     const newDev = is_dev !== undefined ? (is_dev ? 1 : 0) : existing.is_dev;
+    const officeChanged = newOfficeId !== existing.office_id;
 
-    db.prepare('UPDATE clients SET name = ?, is_active = ?, is_dev = ? WHERE id = ? AND company_code = ?').run(newName, newActive, newDev, id, cc);
+    const updateTransaction = db.transaction(() => {
+      db.prepare('UPDATE clients SET name = ?, is_active = ?, is_dev = ?, office_id = ? WHERE id = ? AND company_code = ?')
+        .run(newName, newActive, newDev, newOfficeId, id, cc);
+      // 拠点を移動した場合、移動先の拠点スケジュールの version が移動元より低いと
+      // player.js の version 合計が減少し得るため、schedule_epoch を +1 して吸収する
+      // （player.js のラチェットが served_version との比較で最終的な単調増加を保証する）。
+      if (officeChanged) {
+        db.prepare('UPDATE clients SET schedule_epoch = schedule_epoch + 1 WHERE id = ?').run(id);
+      }
+    });
+    updateTransaction();
+
     const client = db.prepare('SELECT * FROM clients WHERE id = ?').get(id);
     res.json({ client });
   } catch (err) {

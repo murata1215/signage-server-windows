@@ -1,5 +1,103 @@
 # Changelog
 
+## 2026-09-06: 拠点別スケジュール（scope='office'）対応 + 端末の拠点再割り当て
+
+- 従来スケジュールは global（全社共通）と client（端末個別）の2スコープのみで、拠点単位で同じ内容を
+  流す運用ができなかった（会社コード05は拠点72あり、端末ごとの手作業コピーでは実運用に耐えない）。
+  `scope='office'` を新設し、global → office → client の順にプレイリストを連結する方式で対応
+- **DB マイグレーション**（`db/init.js`、12ステップの CHECK 制約再作成パターンを踏襲）:
+  `schedules` の CHECK 制約を `('global','client')` から `('global','office','client')` に拡張し
+  `office_id INTEGER`（`offices(id)` へ `ON DELETE CASCADE`）を追加。`ALTER TABLE ... RENAME TO` は
+  使わず、`VACUUM INTO` バックアップ → `PRAGMA foreign_keys=OFF` → `DROP TABLE` → 同名で `CREATE TABLE`
+  → 明示カラム `INSERT ... SELECT` → `PRAGMA foreign_key_check` → `COMMIT` → `foreign_keys=ON`
+  （成功・失敗どちらの経路でも必ず ON に戻す）の手順。「1拠点1スケジュール」を保証する部分 UNIQUE
+  インデックス `ux_schedules_office_unique`（`WHERE scope='office' AND office_id IS NOT NULL`）も追加。
+  `clients` には `schedule_epoch` / `served_version` を追加（version 単調増加ラチェット用）
+- **`routes/player.js`**: 従来 global/client でほぼ同一コードが重複していたプレイリスト構築処理
+  （`rules/project.md` に「両方直せ」の警告、過去に片方だけ直して pdf_folder が client スコープで
+  動かなかった実障害あり）を `appendScheduleContents()` に共通関数化した上で office スコープを追加。
+  再生時間帯は client > office > global の優先、プレイリストは global → office → client の順に連結。
+  **version は `global.version + office.version + client.version + schedule_epoch` の合算で、
+  拠点無効化・削除・端末の拠点移動などで理論上減少しうる箇所を `served_version` との比較で
+  ラチェット（減少を検知したら `schedule_epoch` を加算して吸収）し、常に単調増加を保証**
+  （Android 側の version 比較演算子が `!=` か `>` か不明なため、減少すると端末が二度と更新を
+  取りに行かなくなるリスクへの対策）。変化のないポーリングでは DB 書き込みを発生させない
+- **`routes/schedules.js`**: `GET/PUT /api/schedules/office/:officeId` を追加。admin/hq は全拠点、
+  branch は自拠点のみ（他拠点・他社は 403/404）。未作成時は `PUT` で自動生成（既定値は client/global
+  スコープと同じ）
+- **`routes/clients.js`**: `PUT /api/clients/:id` が `office_id` を受理するようになった
+  （従来は端末の拠点は一切変更不可だった）。branch ロールが `office_id` を送ると 403。
+  実際に拠点が変わった場合のみ `schedule_epoch += 1`
+- **`routes/offices.js`**: `DELETE /api/offices/:id` に拠点別スケジュール存在チェックを追加
+  （`ON DELETE CASCADE` で気付かないうちにスケジュールごと消えるのを防止）
+- **画面**: `public/admin/schedule.html` に「拠点別」ラジオと拠点セレクトを追加し3分岐化
+  （D&D・時間帯ルール等の既存ロジックは無改修で流用）。`public/admin/clients.html` は拠点セレクトを
+  admin/hq に開放し、変更時に確認ダイアログを表示してから送信
+- 検証は本番DBのコピー（`VACUUM INTO`）を使った隔離環境（ポート3002、robocopy + junction）で実施し、
+  本番プロセス・global スケジュール・`office_id=77` の稼働端末には一切触れていない。マイグレーション
+  冪等性・FK整合性・3階層連結（pdf/pdf_folder/youtube/web 全種別）・時間帯優先順位・version 単調増加
+  （拠点移動・スケジュール削除を経ても一度も減少しないこと）・RBAC（branch 他拠点403・他社404）・
+  拠点削除ガード・1拠点1スケジュールの UNIQUE 制約・管理画面回帰を確認済み。**本番DBへの
+  マイグレーション適用（`npm run db:init`）は本対応には含まれておらず、PM2 停止を伴う別途の
+  デプロイ手順として実施が必要**（稼働中の SQLite に対して DROP TABLE を含む移行を安全に行うため）
+
+## 2026-09-06: ダッシュボード可視化強化（ハートビート再生状態 + スクリーンショット送信対応）
+
+- ダッシュボードの「画面」列が全端末で常に空だった問題への対応。原因は Android クライアント
+  （`signage-client-android`）にスクリーンショット送信の実装が一度も存在しなかったこと
+  （DevRelay で確認済み、`git log --all` に該当コミット0件）。サーバー側は受信・保存・配信一式が
+  既に実装済みだったため、本対応はサーバー側の受け皿強化＋Android 側への実装依頼が中心
+- **Phase 1（ハートビート再生状態）**: `POST /api/player/heartbeat` が JSON ボディ（`apk_version` /
+  `content_name` / `screen_index` / `pdf_page` 等、すべて任意・無検証）を受理し `clients.playback_state`
+  に保存できるように拡張。**空ボディ POST（現行クライアントの挙動）は完全に後方互換**で従来通り
+  `last_seen_at` のみ更新。YouTube のようにスクリーンショットが原理的に撮れない画面種別でも、
+  文字情報で「今なにを再生しているか」を確認できるようにする狙い
+- **Phase 2（スクリーンショット送信の受け皿強化）**: `POST /api/player/screenshot` で
+  `screenshot_updated_at`（撮影時刻）を追加保存し、鮮度判定を可能にした。multer のバリデーション
+  エラー（サイズ超過・不正フィールド名等）を JSON `400` で返すようルート単位のエラーハンドラを追加
+  （従来は Express 既定の HTML `500` になっていた）
+- **【重要】セキュリティ修正**: `GET /api/screenshots/:clientId`（`server.js`）が `requireAuth` のみで
+  会社・拠点のスコープ検証をしておらず、`clientId` さえ分かれば他社・他拠点の端末画面を取得できる
+  状態だった（`routes/clients.js` の一覧絞り込みと不整合）。今回まで実画像が1枚も存在しなかったため
+  実害はなかったが、Phase 2 で実画像が流れ始める前に `routes/clients.js` と同条件のスコープ検証を
+  追加し、権限不足・未存在ともに `404`（存在の有無を漏らさない）で統一
+- **DB**: `clients` に `playback_state`（TEXT・JSON をそのまま保存）/ `playback_updated_at` /
+  `apk_version` / `screenshot_updated_at` の4カラムを追加（`db/init.js` に idempotent マイグレーション、
+  `db/schema.sql` にも反映）
+- **変更**: `routes/player.js`（heartbeat 拡張・screenshot 撮影時刻＋エラーハンドラ）、`server.js`
+  （スクリーンショット配信のスコープ検証）、`public/admin/index.html`（「再生中」列追加、
+  スクリーンショットのキャッシュバスターを `Date.now()` から `screenshot_updated_at` に変更して
+  `Cache-Control: max-age=30` を実効化、10分超過で半透明＋警告色表示、YouTube/未受信でプレースホルダ
+  文言を出し分け）、`public/admin/css/admin.css`（上記表示用スタイル追加）
+- 検証は本番DBのコピー（`VACUUM INTO`）を使った隔離環境（ポート3002）で実施し、本番プロセス・
+  global スケジュールには一切触れていない。マイグレーション冪等性・後方互換・異常系（不正JSON/
+  巨大ボディ/型不一致/サイズ超過/フィールド名間違い）・権限スコープ（他社/他拠点で404・同一拠点で200）・
+  ダッシュボード表示・回帰（既存機能）を確認済み
+- Android 側（`signage-client-android`）へは本対応後に DevRelay 経由で実装を依頼
+  （ハートビート JSON 送信 + PDF/Web のスクリーンショット送信、YouTube は送信しない設計）
+
+## 2026-09-05: HENNGE One SAML SSO ログイン対応
+
+- 既存の username/password ログイン（`routes/auth.js`）に加え、HENNGE One（Access Control）を
+  IdP とする SAML 2.0 SSO ログインを追加。`@node-saml/node-saml` を passport なしで直接使用
+- 新規: `lib/saml.js`（SAML インスタンス生成 + NameID → users 突合ロジック `resolveUser()`）、
+  `routes/sso.js`（`/status` `/metadata` `/login` `/acs`）、`config/sso.example.json`
+- 変更: `config.js`（`loadSsoConfig()` 追加、`config/sso.json` 未配置なら `enabled:false`）、
+  `server.js`（`express.urlencoded` の limit を 100kb→2mb に拡大 + SSO ルート条件付きマウント）、
+  `public/admin/login.html`（「HENNGE One でログイン」ボタン + `?sso_error=` 日本語メッセージ表示）、
+  `.gitignore`（`config/sso.json` / `config/*.cer` / `config/*.pem` を追加）
+- NameID（例 `05099999@sso.atg.co.jp`）のローカル部8桁をそのまま `users.username` として、
+  会社コード2桁と合わせて `username + company_code` の複合条件で突合。自動プロビジョニングはしない。
+  HENNGE テナント内に同一社員コードが会社コード違いで別人として存在することが判明したため、
+  `allowedCompanyCodes`（`config/sso.json`）による二重ガードを必須とした
+- 地雷ポイント（`/login` でセッションに書かない・`cookie.secure` を変更しない・
+  `sp.acsUrl` を `req` から動的生成しない等）は `rules/project.md`「HENNGE One SAML SSO」節に集約
+- ダミー証明書・設定ファイルでの一時サーバー（PORT=3099）による動作確認のみ実施済み
+  （`/status` 200・`/metadata` 正しい XML・`/login` が SAMLRequest 付きで 302・既存ログイン非回帰）。
+  **本番稼働には未着手**: HENNGE 側の実 IdP メタデータ（SSO URL / Entity ID / X.509 証明書）は
+  ユーザー側で取得予定（HENNGE 管理画面の作業）で、取得後に実際の `config/sso.json` と
+  証明書ファイルを配置するまで SSO は無効のまま
+
 ## 2026-09-03: git push 403 の解消（credential.helper 多重構成による誤認証）
 
 - コミット `2d04f85` の push が `denied to tisa-devin` で 403 失敗。原因はリポジトリ権限では

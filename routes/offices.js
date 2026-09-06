@@ -121,6 +121,16 @@ router.delete('/:id', requireRole('admin'), (req, res) => {
       return res.status(400).json({ error: 'この拠点に所属する端末が存在するため削除できません' });
     }
 
+    // 拠点別スケジュール（scope='office'）が残っている場合も削除を拒否する。
+    // schedules.office_id は ON DELETE CASCADE のため、ここでガードしないと
+    // 拠点削除と同時に気付かないうちにスケジュールごと消えてしまう。
+    const scheduleCount = db.prepare(
+      "SELECT COUNT(*) as count FROM schedules WHERE scope = 'office' AND office_id = ? AND company_code = ?"
+    ).get(id, cc);
+    if (scheduleCount.count > 0) {
+      return res.status(400).json({ error: 'この拠点には拠点別スケジュールが設定されているため削除できません' });
+    }
+
     db.prepare('DELETE FROM offices WHERE id = ? AND company_code = ?').run(id, cc);
     res.json({ status: 'ok' });
   } catch (err) {

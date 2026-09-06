@@ -119,6 +119,11 @@
       return !!currentUser && (currentUser.role === 'admin' || currentUser.role === 'hq');
     }
 
+    /** 拠点の再割り当てが許可されているか（admin/hq のみ。2026-09-06〜） */
+    function canEditOffice() {
+      return !!currentUser && (currentUser.role === 'admin' || currentUser.role === 'hq');
+    }
+
     async function loadOffices() {
       try {
         const data = await api.get('/api/offices').catch(() => ({ offices: [] }));
@@ -213,8 +218,12 @@
       document.getElementById('modal-title').textContent = '端末編集';
       document.getElementById('edit-id').value = client.id;
       document.getElementById('form-name').value = client.name;
-      document.getElementById('form-office').value = client.office_id;
-      document.getElementById('form-office').disabled = true;  // 拠点は変更不可
+      const officeSelect = document.getElementById('form-office');
+      officeSelect.value = client.office_id;
+      // 拠点の再割り当ては admin/hq のみ許可。branch は閲覧のみ（disabled）。
+      // 2026-09-06〜: routes/clients.js PUT /:id が office_id を受理するようになったため変更可能にした。
+      officeSelect.disabled = !canEditOffice();
+      officeSelect.dataset.original = client.office_id;
       document.getElementById('form-active').checked = !!client.is_active;
       const devCheckbox = document.getElementById('form-dev');
       devCheckbox.checked = !!client.is_dev;
@@ -245,10 +254,25 @@
         const devPayload = canEditChannel() ? { is_dev: devCheckbox.checked } : {};
 
         if (editId) {
+          // 拠点の変更は admin/hq のみ、かつ実際に変更された場合のみ送信する
+          // （branch には office_id を一切送らない。routes/clients.js が受理すると403になるため）。
+          let officePayload = {};
+          if (canEditOffice()) {
+            const officeSelect = document.getElementById('form-office');
+            const newOfficeId = parseInt(officeSelect.value);
+            const originalOfficeId = parseInt(officeSelect.dataset.original || '0', 10);
+            if (newOfficeId !== originalOfficeId) {
+              const ok = confirm('拠点を変更すると、この端末で再生される内容（拠点別スケジュール）が変わります。よろしいですか？');
+              if (!ok) return;
+              officePayload = { office_id: newOfficeId };
+            }
+          }
+
           await api.put(`/api/clients/${editId}`, {
             name: document.getElementById('form-name').value,
             is_active: document.getElementById('form-active').checked,
-            ...devPayload
+            ...devPayload,
+            ...officePayload
           });
           showAlert('端末を更新しました', 'success');
         } else {

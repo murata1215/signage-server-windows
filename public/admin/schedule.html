@@ -29,7 +29,7 @@
 
     <!-- ============================================================
          スケジュール種別の切替タブ
-         全社共通スケジュールと端末個別スケジュールを切り替える
+         全社共通・拠点別・端末個別スケジュールを切り替える（2026-09-06〜 拠点別を追加）
          ============================================================ -->
     <div class="card mb-4">
       <div style="display: flex; gap: 16px; align-items: center;">
@@ -38,9 +38,17 @@
           全社共通スケジュール
         </label>
         <label>
+          <input type="radio" name="schedule-type" value="office" onchange="onScheduleTypeChange()">
+          拠点別スケジュール
+        </label>
+        <label>
           <input type="radio" name="schedule-type" value="client" onchange="onScheduleTypeChange()">
           端末個別スケジュール
         </label>
+        <!-- 拠点選択（拠点別スケジュール時のみ表示） -->
+        <select id="office-select" class="hidden" onchange="loadSchedule()" style="min-width: 200px;">
+          <option value="">拠点を選択</option>
+        </select>
         <!-- 端末選択（個別スケジュール時のみ表示） -->
         <select id="client-select" class="hidden" onchange="loadSchedule()" style="min-width: 200px;">
           <option value="">端末を選択</option>
@@ -197,6 +205,8 @@
     let allContents = [];
     /** 端末一覧 */
     let clients = [];
+    /** 拠点一覧 */
+    let offices = [];
     /** ドラッグ中のアイテムのインデックス（null = ドラッグしていない） */
     let dragIndex = null;
 
@@ -213,6 +223,8 @@
       await checkAuth();
       setActiveNav();
       await Promise.all([loadAllContents(), loadClients()]);
+      // 拠点セレクトは端末台数の表示に clients を使うため loadClients() の後で呼ぶ
+      await loadOffices();
       await loadSchedule();
     })();
 
@@ -239,13 +251,50 @@
       }
     }
 
+    /** 拠点一覧を取得してセレクトボックスに反映する（端末台数を併記） */
+    async function loadOffices() {
+      try {
+        const data = await api.get('/api/offices');
+        offices = data.offices;
+        renderOfficeSelect();
+      } catch (err) {
+        console.error('拠点一覧取得エラー:', err);
+      }
+    }
+
+    /**
+     * 拠点セレクトを描画する。
+     * branch ユーザーは自拠点のスケジュールしか編集できないため、自拠点のみを選択肢にする
+     * （routes/schedules.js の GET/PUT /office/:officeId が同じ判定で403を返すのに合わせている）。
+     */
+    function renderOfficeSelect() {
+      const select = document.getElementById('office-select');
+      const visibleOffices = (currentUser && currentUser.role === 'branch')
+        ? offices.filter(o => o.id === currentUser.office_id)
+        : offices;
+
+      select.innerHTML = '<option value="">拠点を選択</option>' +
+        visibleOffices.map(o => {
+          const count = clients.filter(c => c.office_id === o.id).length;
+          return `<option value="${o.id}">${escapeHtml(o.name)}（端末${count}台）</option>`;
+        }).join('');
+
+      // branch ユーザーは自拠点1件のみなので自動選択する
+      if (currentUser && currentUser.role === 'branch' && visibleOffices.length === 1) {
+        select.value = String(visibleOffices[0].id);
+      }
+    }
+
     /** スケジュール種別切替時の処理 */
     function onScheduleTypeChange() {
       const type = document.querySelector('input[name="schedule-type"]:checked').value;
       const clientSelect = document.getElementById('client-select');
+      const officeSelect = document.getElementById('office-select');
+
+      clientSelect.classList.add('hidden');
+      officeSelect.classList.add('hidden');
 
       if (type === 'global') {
-        clientSelect.classList.add('hidden');
         document.getElementById('schedule-title').textContent = '全社共通スケジュール';
 
         // admin/hq 以外はグローバルスケジュール編集不可
@@ -254,6 +303,15 @@
           return;
         }
         loadSchedule();
+      } else if (type === 'office') {
+        officeSelect.classList.remove('hidden');
+        document.getElementById('schedule-title').textContent = '拠点別スケジュール';
+        if (officeSelect.value) {
+          loadSchedule();
+        } else {
+          scheduleContents = [];
+          renderScheduleContents();
+        }
       } else {
         clientSelect.classList.remove('hidden');
         document.getElementById('schedule-title').textContent = '端末個別スケジュール';
@@ -273,6 +331,10 @@
         let data;
         if (type === 'global') {
           data = await api.get('/api/schedules/global');
+        } else if (type === 'office') {
+          const officeId = document.getElementById('office-select').value;
+          if (!officeId) return;
+          data = await api.get(`/api/schedules/office/${officeId}`);
         } else {
           const clientId = document.getElementById('client-select').value;
           if (!clientId) return;
@@ -876,6 +938,13 @@
       try {
         if (type === 'global') {
           await api.put('/api/schedules/global', body);
+        } else if (type === 'office') {
+          const officeId = document.getElementById('office-select').value;
+          if (!officeId) {
+            showAlert('拠点を選択してください', 'error');
+            return;
+          }
+          await api.put(`/api/schedules/office/${officeId}`, body);
         } else {
           const clientId = document.getElementById('client-select').value;
           if (!clientId) {
